@@ -99,6 +99,7 @@ import SwiftUI
     func documentChangedKind() {
         // (Only text has a preview.)
         if !document.holdsText {
+            model.python = nil
             if previewsBeside { window?.tabs.endSplit() }
             showsTextPreview = false
         }
@@ -195,6 +196,7 @@ import SwiftUI
         controller.gitChanges?.documentChanged(document)
         controller.readEditorConfig()
         if languageFor != document.place {
+            model.python = nil
             languageFor = document.place
             let language = document.detectedLanguage
             if model.language != language { model.language = language }

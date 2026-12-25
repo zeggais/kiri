@@ -148,6 +148,9 @@ struct EditorStatusBar: View {
                 if items.contains(.language) { language.transition(arrive) }
                 position.transition(arrive)
                 if let lines = model.multiLineCount { multiLine(lines).transition(arrive) }
+                if model.language == .python, document.place?.isFileURL == true, document.remote == nil {
+                    pythonMenu.transition(arrive)
+                }
                 if items.contains(.indent) { indent.transition(arrive) }
                 if items.contains(.encoding) { encodingMenu.transition(arrive) }
                 if items.contains(.lineEnding) { lineEndingMenu.transition(arrive) }
@@ -272,7 +275,7 @@ struct EditorStatusBar: View {
     }
 
     /// The bar stays solid while the keyboard is on one of its items.
-    private func focusChanged(_ focused: Bool) { model.statusRest.focusChanged(inside: focused) }
+    func focusChanged(_ focused: Bool) { model.statusRest.focusChanged(inside: focused) }
 
     /// The language picker: a field to search in and the languages under
     /// it, over the top of the editor (`PaletteController.chooseLanguage`).

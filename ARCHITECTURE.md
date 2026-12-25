@@ -110,6 +110,7 @@ Rules for dependencies:
 | Area | Files |
 |---|---|
 | Text model | `TextFile`, `LineIndex`, `Language`, `Syntax` (token types and the fallback lexer), `LineHighlighter` (the colors of formats that work line by line), `CommentToggle`, `TextEdits`, `MultiCaret`, `Indentation` (what a file indents with, and why), `EditorConfig` (the indentation in `.editorconfig` files) |
+| Python language servers | `PythonLanguageServer` (LSP session), `LSPFraming` (JSON messages on a byte stream) |
 | Marks on a PDF | `PageMarks` (kinds and colors of marks, the corners of a marked line, the PDFs that Kiri does not change, the check of a saved PDF), `PageNotes` (tools, the style of a text box, formatted text, places on turned pages and of the card), `PageInk` (the lines of the pen: smooth, with few points, cut at the edge of the page), `PDFFontLengths` (a repair of what macOS writes) |
 | CSV tables | `CSVTable` (records, cells, separator, copied text), `TableNumber` (numbers and the format of a column), `TableOrder` (the sort), `TableColumn` (the different values of a column), `TableFilter` (conditions, value lists and the rows that pass) |
 | Search | `TextSearch`, `PageSearch` (a PDF, page by page), `FuzzyMatch`, `LanguageSearch`, `SidebarSearch`, `LargeFileSearch` |
@@ -404,6 +405,12 @@ sequenceDiagram
 - `FallbackHighlighter` (KiriKit) handles formats without a grammar, such as TOML, INI, XML, SQL and Dockerfile. It also handles files that are too large for Tree-sitter.
 - Offsets in the app are UTF-16 code units. Tree-sitter uses bytes of UTF-16 text, so a byte offset is two times the UTF-16 offset.
 - To add a language, follow the steps in [KiriKit/AGENTS.md](KiriKit/AGENTS.md).
+
+### Python language servers
+
+The status bar starts one `EditorPython` session per local Python document on request. The workspace root is the open folder if it contains the file. Otherwise it is the parent folder. `PythonLanguageServer` runs the executable through `ProcessChannel`. It negotiates full or incremental synchronization. For incremental servers a change replaces the entire previous range.
+
+The editor sends a snapshot after a typing pause and flushes pending edits before a save notification or completion request. It discards diagnostics for another file or an older version. Unversioned diagnostics refer to the latest snapshot sent. `KiriTextView` offers plain completion names through AppKit if the caret and text still match. A path change, a replacement document or a change away from Python ends the session.
 
 ### Find
 
@@ -740,6 +747,7 @@ The app targets use Swift 6 with the main actor as the default isolation. Code t
 |---|---|---|
 | Typing, layout, drawing, reading and writing documents | Main thread | – |
 | Tree-sitter parsing | Queue `se.hellsoft.kiri.syntax`, one for each editor | A snapshot with a version. An old version is not used |
+| Python language server | Serial queue `se.hellsoft.kiri.python` and subprocess pipes | The main thread checks the session and version |
 | Find in long texts | Queue `se.hellsoft.kiri.find` | Matches. A cancel token stops an old search |
 | Line count and search in large files | Queue `se.hellsoft.kiri.large-file` and all cores | Progress and results in steps |
 | Markdown, a calendar or a mail to HTML | Detached task | HTML for the web view |
@@ -767,6 +775,7 @@ Rules:
 | Data | Location |
 |---|---|
 | Settings (`Prefs`) | `UserDefaults` of `se.hellsoft.kiri` |
+| Last Python server executable path | `UserDefaults`, key `pythonLanguageServer` |
 | Changed shortcuts | `UserDefaults`, key `keyboardShortcuts` |
 | The question for feedback: number of days, last day, asked | `UserDefaults`, keys `feedbackAskDays`, `feedbackAskLastDay` and `feedbackAsked`. Kiri does not send the first two |
 | Position in each file, and page and zoom of each PDF | `UserDefaults`, key `KiriFilePositions`. The key of an entry is the SHA-256 hash of the path |
@@ -800,6 +809,7 @@ Kiri opens files that the user did not write. Treat their content as untrusted.
 | Documents of Office and iWork | Quick Look draws them, and macOS decides what it loads. In tests it loaded no picture and no template from the network. A web link opens in the browser without a question. Links to files, to mail and to other apps did nothing. Kiri cannot check a link before it opens, because the public API has no call for it. An iWork file from before 2013 shows a PDF in another process: `DocumentShield` takes all clicks on it. Kiri does not get the password |
 | Mermaid diagrams | DOMPurify cleans the result. The page shows it as an image |
 | Git | No file-system monitor, no text conversion programs, no filters, no server, no signature programs and no prompts from the repository's configuration. See section 9 |
+| Python LSP | The user selects a trusted local executable and starts it per file. It receives the path and unsaved text. Kiri rejects server requests to edit the workspace. It never uses a project file to select a server |
 | Hosts | ssh of macOS checks the key of the host. Kiri shows the fingerprint of a new host and refuses a changed key. A host name cannot start with `-`, and `--` comes before it. Each path in a script is quoted. Agent, X11 and port forwarding are off. Kiri never writes to `~/.ssh/config` |
 | Text from a host | SFTP messages have a size limit. Kiri ignores text that the shell of the host prints first. Control characters are removed from messages |
 | Passwords for hosts and sudo | In memory until Kiri quits, or in the Keychain with Remember. Kiri keeps a password or a passphrase only when it is sure that ssh or sudo accepted it. ssh asks again for a wrong one, up to `NumberOfPasswordPrompts` (`ssh -G`). If there are jump hosts (`ProxyJump`), the smallest number counts. Thus Kiri does not keep the answer to the last try. It never keeps a one-time code. `kiri-askpass` reaches Kiri only through a socket in a private folder |
@@ -820,6 +830,10 @@ These values are in the code. Search for the name before you change one, and cor
 |---|---|---|
 | A file opens in the large-file viewer | 50 MB | `KiriDocument` |
 | Tree-sitter limit, then the fallback lexer | 10 MB | `SyntaxHighlighter` |
+| Python LSP text / typing pause | 1,048,576 UTF-16 units / 250 ms | `EditorPython` |
+| LSP header / body | 8 KiB / 8 MiB | `LSPFraming` |
+| LSP initialization / shutdown timeout | 15 s / 2 s | `PythonLanguageServer` |
+| LSP menu | First 100 diagnostics, 250 characters each | `EditorStatusBar` |
 | Time limit for one parse | 2 s | `SyntaxEngine` |
 | Find on the main thread | 300,000 UTF-16 units | `FindController` |
 | Marked matches in the visible area | 3,000 | `EditorMarks` |

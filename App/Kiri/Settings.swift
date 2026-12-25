@@ -19,6 +19,8 @@ enum Prefs {
     /// The gutter marks lines changed since the last commit (View ▸ Git
     /// Changes, `EditorChanges`); absent means on.
     static let gitChangesKey = "gitChanges"
+    /// Last executable chosen by the user. Each file needs an explicit start.
+    static let pythonServerKey = "pythonLanguageServer"
     /// The editor's font family (`EditorFont`), absent for SF Mono.
     static let editorFontKey = "editorFont"
     /// How wide the folder sidebar is, in points (`SidebarWidth`): set by

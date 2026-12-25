@@ -12,6 +12,7 @@ The keys in this file are the default keys. You can change them in Settings ▸ 
 - [Files on a host (SSH)](#files-on-a-host-ssh)
 - [Editing](#editing)
 - [Syntax highlighting](#syntax-highlighting)
+- [Python language servers](#python-language-servers)
 - [Find and replace](#find-and-replace)
 - [Command palette, language picker and Go to Line](#command-palette-language-picker-and-go-to-line)
 - [Git blame](#git-blame)
@@ -208,6 +209,20 @@ A level has at most 8 spaces. A new selection does not change the text that is t
 - Tree-sitter colors Swift, JSON, YAML, Markdown, JavaScript, TypeScript, TSX, Python, shell, HTML, CSS, Go, Rust, Java, Kotlin, C#, C, C++ and Zig.
 - A small built-in lexer colors other formats, for example TOML, INI, XML, CSV, SQL, Ruby, Objective-C, Makefile, Dockerfile, patches and diffs, PowerShell, batch files, calendars and mails. It also colors files larger than 10 MB.
 - Kiri colors only the visible text, so large files stay fast.
+
+## Python language servers
+
+1. Install a Python language server separately. For Pyright, run `npm install -g pyright` and use `command -v pyright-langserver` to find the executable.
+2. Open a local Python file. In the status bar, select **LSP ▸ Choose Server…**. Press ⇧⌘G to enter the full path.
+3. Choose a trusted executable and click **Start**. The server runs with your permissions. It receives the folder, the file path and the text, including unsaved edits. It can read project files.
+4. Open **LSP** to see diagnostics. Select one to go to its line and column. The count includes all diagnostics. The menu shows the first 100.
+5. To complete a name, type its first letters and select **LSP ▸ Complete Word**. This option requires a server that offers completions. Kiri uses plain names and leaves imports and other files alone.
+
+Kiri starts `pyright-langserver` and `basedpyright-langserver` with `--stdio`. Other executables, such as `pylsp`, must communicate on standard input and output without arguments. Kiri uses UTF-16 positions and diagnostics that the server sends automatically.
+
+**Stop Server** ends the session. Closing the file, changing its path or selecting another language also stops the server. Kiri remembers the executable. Start it separately for each file. If you see **LSP !**, open the menu for the error and choose a server again.
+
+Python LSP works on saved local files up to 1,048,576 UTF-16 units. Syntax highlighting works independently.
 
 ## Find and replace
 

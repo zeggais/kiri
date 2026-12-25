@@ -61,6 +61,8 @@ cd KiriKit && swift test
 | Git marks of the sidebar: what git writes, folders, colors, 20,000 files | `GitStatusTests` |
 | Filters that a repository names | `GitFiltersTests` |
 | Status bar texts | `StatusTextTests` |
+| LSP message lengths, fragments and invalid input | `LSPFramingTests` |
+| Python server startup, synchronization, diagnostics, completions and shutdown | `PythonLanguageServerTests` |
 | Indentation: reading it from a text, and the order of its sources | `IndentationTests` |
 | `.editorconfig`: patterns, sections, nearer files | `EditorConfigTests` |
 | Text zoom | `TextZoomScaleTests` |
@@ -105,6 +107,7 @@ Kiri.app/Contents/MacOS/Kiri <file> -Kiri<Name>Test YES -ApplePersistenceIgnoreS
 | [`-KiriChangesTest`](#-kirichangestest) | Git changes |
 | [`-KiriBranchTest`](#-kiribranchtest) | Git branch |
 | [`-KiriTitleBarTest`](#-kirititlebartest) | A double-click on the top bar |
+| [`-KiriPythonTest`](#-kiripythontest) | Python diagnostics in a temporary file with Pyright |
 | [`-KiriIndentTest`](#-kiriindenttest) | Tab, ⇧Tab and the indentation of a file |
 | [`-KiriMultiCaretTest`](#-kirimulticarettest) | Multi-line editing |
 | [`-KiriSplitTest`](#-kirisplittest) | Side by side |
@@ -272,6 +275,12 @@ The window must not be covered. The test is also part of `-KiriBehaviorTest`. It
 - A double-click on the empty part of the top bar zooms the window, and another one brings the size back. With Fill, another one leaves the window filled, as macOS does.
 - With Do Nothing, the window stays as it is. With Minimize, it goes to the Dock.
 - One click changes nothing.
+
+### `-KiriPythonTest`
+
+Set `KIRI_TEST_PYRIGHT` to the absolute path of a trusted `pyright-langserver` executable. Launch the test build with a temporary text file, `-KiriPythonTest YES -ApplePersistenceIgnoreState YES`.
+
+The test opens a temporary Python document and starts Pyright explicitly. It checks UTF-16 navigation, completion support and diagnostics after an unsaved edit. It verifies that the file and server preference stay unchanged and that a replacement document stops the server.
 
 ### `-KiriIndentTest`
 

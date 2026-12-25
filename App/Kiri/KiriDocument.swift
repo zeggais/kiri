@@ -575,6 +575,7 @@ extension UTType {
                     self.pdf?.saved()
                     self.mediaMoved()
                     self.hexSaved()
+                    self.editor?.model.python?.saved()
                 }
             }
             completionHandler(error)
@@ -830,6 +831,7 @@ extension UTType {
     /// Its tab goes first (the window with its last tab), then the
     /// document. `kiri -w` and the files `kiri` made are told.
     override func close() {
+        editor?.model.python = nil
         largeViewer?.stop()
         mediaViewer?.stop()
         closePDF()

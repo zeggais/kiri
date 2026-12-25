@@ -376,6 +376,7 @@ struct PaletteRow: Equatable, Identifiable {
         case .language(let language):
             if case .look = previewing { ThemePreview.shared.end() }
             setLanguage(language)
+            if language != .python { model?.python = nil }
             languageBefore = nil
         }
         previewing = nil

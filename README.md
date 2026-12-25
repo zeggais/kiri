@@ -75,6 +75,7 @@ Markdown with the preview beside the text: View ▸ Preview to the Side (⌥⌃�
 **Editing**
 
 - **Syntax highlighting** with Tree-sitter for Swift, JSON, YAML, Markdown, JavaScript, TypeScript, TSX, Python, shell, HTML, CSS, Go, Rust, Java, Kotlin, C#, C, C++ and Zig. A small lexer colors TOML, INI, XML, SQL and more.
+- **[Python language servers](docs/FEATURES.md#python-language-servers)** for diagnostics and word completion. Open a local Python file and select LSP ▸ Choose Server… in the status bar.
 - **Multi-line editing** with many carets.
 - **Find and replace** with regular expressions.
 - **Command palette** for files, tabs, commands and lines.

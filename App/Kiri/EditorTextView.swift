@@ -31,6 +31,27 @@ final class KiriTextView: NSTextView {
 
     private var model: EditorModel? { (delegate as? EditorController)?.model }
 
+    // MARK: Python completion
+
+    private var pythonWords: [String]?
+
+    override func complete(_ sender: Any?) {
+        if let python = model?.python, python.canComplete { python.complete() }
+        else { super.complete(sender) }
+    }
+
+    func showPythonCompletions(_ words: [String]) {
+        pythonWords = words
+        defer { pythonWords = nil }
+        super.complete(nil)
+    }
+
+    override func completions(forPartialWordRange range: NSRange, indexOfSelectedItem index: UnsafeMutablePointer<Int>) -> [String]? {
+        guard let pythonWords else { return super.completions(forPartialWordRange: range, indexOfSelectedItem: index) }
+        let prefix = (string as NSString).substring(with: range)
+        return pythonWords.filter { $0.hasPrefix(prefix) && $0 != prefix }
+    }
+
     // MARK: Find
 
     // Find is Kiri's own bar (`FindBar`), so the standard find actions,

@@ -273,6 +273,7 @@ Call `Honey.registerFonts()` one time at launch.
 
 - **Items, in order:** language (opens the language picker), position (opens Go to Line), indentation, encoding and line endings (menus).
 - **Narrow panels:** the indentation goes first, then the encoding and the line endings, then the language.
+- For local Python files, the LSP menu follows the position and any multi-line count. It shows "LSP" before launch, "LSP…" during startup, the diagnostic count while connected and "LSP !" on failure.
 - **Multi-line editing** adds an item after the position, in all widths: "Multi-line · 4 lines", as an `accent-soft` pill. A click goes back to one caret.
 - **Viewers:** for a file in a viewer, the bar shows only what the file is ("PNG · 1920 × 1080 · 100% · 2.4 MB"). In the hex view it shows the offset (opens Go to Offset), "Read-only" or "Overwrite", and the size. For a large file it shows the position, "Read-only", the size and the progress of the line count.
 - **A CSV table** has the language, the separator (a menu) and the number of rows with the `tablecells` symbol. The separator goes first in narrow panels. While a filter is on, the rows are "499 of 1,204 rows", and an `accent-soft` pill after them has Clear Filters.
