@@ -45,6 +45,35 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         #expect(PythonLanguageServer.arguments(for: "pylsp").isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func selectedEnvironment() async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("Kiri venv \(UUID().uuidString)")
+        try files.createDirectory(at: folder.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        try Data().write(to: folder.appendingPathComponent("pyvenv.cfg"))
+        let python = folder.appendingPathComponent("bin/python3")
+        try files.createSymbolicLink(at: python, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+
+        let channel = PythonChannel()
+        let root = file.deletingLastPathComponent().appendingPathComponent("project/..", isDirectory: true)
+        let server = PythonLanguageServer(root: root, channel: channel, environment: folder)
+        var requests = channel.requests.stream.makeAsyncIterator()
+        server.open(file: file, text: "") { _ in }
+        defer { channel.close() }
+        let initialize = try PythonChannel.decode(await requests.next())["params"] as? JSON
+        #expect(initialize?["rootUri"] as? String == root.standardizedFileURL.absoluteString)
+        let options = initialize?["initializationOptions"] as? JSON
+        let configuration = options?["configuration"] as? JSON
+        #expect((configuration?["environment"] as? JSON)?["python"] as? String == folder.path)
+        try channel.reply(["id": 1, "result": ["capabilities": ["textDocumentSync": 1]]])
+        _ = await requests.next() // initialized
+        let config = try PythonChannel.decode(await requests.next())
+        #expect(config["method"] as? String == "workspace/didChangeConfiguration")
+        let settings = (config["params"] as? JSON)?["settings"] as? JSON
+        #expect((settings?["python"] as? JSON)?["pythonPath"] as? String == python.path)
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [1, 2])
     func conversation(sync: Int) async throws {
         let channel = PythonChannel()
@@ -61,6 +90,7 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         let root = file.deletingLastPathComponent()
         server.open(file: file, text: "") { events.continuation.yield($0) }
         let initialize = try await next("initialize")
+        #expect(initialize["initializationOptions"] == nil)
         let folders = [["name": root.lastPathComponent, "uri": root.absoluteString]]
         #expect(initialize["workspaceFolders"] as? [[String: String]] == folders)
         let capabilities = initialize["capabilities"] as? JSON

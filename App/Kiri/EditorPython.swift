@@ -4,15 +4,44 @@ import SwiftUI
 
 /// A server starts only on request. Open tabs under the same root share
 /// its view of unsaved changes, even when they are in different windows.
-private final class PythonProject {
+final class PythonProject {
     private static var active: [String: PythonProject] = [:]
     let root: URL
     let server: PythonLanguageServer
+    private let executable: URL
     private var members: [String: EditorPython] = [:]
 
     private init(root: URL, executable: URL) {
         self.root = root
-        server = PythonLanguageServer(root: root, channel: PythonLanguageServer.process(executable))
+        self.executable = executable
+        server = PythonLanguageServer(root: root, channel: PythonLanguageServer.process(executable),
+                                      environment: Self.environment(for: root))
+    }
+
+    static func environment(for root: URL) -> URL? {
+        guard let path = Prefs.pythonEnvironments[root.path], path.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    static func setEnvironment(_ folder: URL?, for root: URL) {
+        guard folder?.path != environment(for: root)?.path else { return }
+        Prefs.pythonEnvironments[root.path] = folder?.path
+        // ty reads the environment on initialization. Reopen this project's
+        // documents from their current editor buffers, including unsaved edits.
+        guard let project = active[root.path] else { return }
+        let editors = project.members.values.compactMap(\.editor)
+        project.stop()
+        let replacement = PythonProject(root: root, executable: project.executable)
+        active[root.path] = replacement
+        for editor in editors { connect(editor) }
+        if replacement.members.isEmpty { active[root.path] = nil }
+    }
+
+    static func root(for editor: EditorController) -> URL? {
+        if let root = editor.model.python?.project?.root { return root }
+        guard editor.model.language == .python, let doc = editor.document, doc.remote == nil,
+              let file = doc.fileURL, file.isFileURL else { return nil }
+        return root(for: file.resolvingSymlinksInPath(), in: editor.tab?.window)
     }
 
     private static func root(for file: URL, in window: NSWindow?) -> URL {
@@ -23,10 +52,12 @@ private final class PythonProject {
         let parent = file.deletingLastPathComponent()
         var folder = parent
         let markers = ["pyproject.toml", "ty.toml", "pyrightconfig.json", ".git"]
+        let environments = Prefs.pythonEnvironments
         while folder.path != "/" {
             // A loose file can import a package in a subdirectory even
             // when neither directory has a project marker.
             if let project = active[folder.path] { return project.root }
+            if environments[folder.path] != nil { return folder }
             if markers.contains(where: { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }) {
                 return folder
             }
@@ -80,7 +111,7 @@ private final class PythonProject {
 
 /// One tab's text version, outstanding lookup and diagnostics.
 @Observable final class EditorPython {
-    private weak var editor: EditorController?
+    fileprivate weak var editor: EditorController?
     fileprivate weak var project: PythonProject?
     // Keep the original URL for detecting renames. The server needs the
     // resolved path for both the workspace and every document in it.
@@ -290,6 +321,8 @@ extension EditorStatusBar {
     var pythonMenu: some View {
         let session = model.python
         return HoneyStatusMenu(session?.label ?? "LSP", name: "Python language server", onFocusChange: focusChanged) {
+            Button("Environment & Packages…") { model.controller?.showPythonPackages() }
+            Divider()
             if let problem = session?.problem { Text(verbatim: problem) }
             if let session, session.problem == nil {
                 if session.ready {

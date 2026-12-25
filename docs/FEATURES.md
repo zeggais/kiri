@@ -218,9 +218,19 @@ Install a Python language server separately. Choose a server you trust. It runs 
 - **Pyright and Basedpyright**. Use **LSP ▸ Choose Server…**. Press ⇧⌘G to enter the full path of `pyright-langserver` or `basedpyright-langserver`. Click **Start**. Kiri supplies `--stdio`.
 - **Other servers**. Choose an executable that uses standard input and output without arguments, such as `pylsp`. Kiri uses UTF-16 positions and diagnostics that the server sends automatically.
 
-Start the server once per project. Kiri uses the folder open in the sidebar if it contains the file. Otherwise Kiri looks up the directory tree for an active project, `pyproject.toml`, `ty.toml`, `pyrightconfig.json` or `.git`. If it finds none, it uses the file’s folder. Python files already open in that project and those you open later share the server.
+Start the server once per project. Kiri uses the folder open in the sidebar if it contains the file. Otherwise Kiri looks up the directory tree for an active project, a saved environment, `pyproject.toml`, `ty.toml`, `pyrightconfig.json` or `.git`. If it finds none, it uses the file’s folder. Python files already open in that project and those you open later share the server.
 
-Kiri underlines errors with a solid line and other diagnostics with a dashed line. Open **LSP** to read the messages. Select one to go to its line and column. The count includes all diagnostics. The menu shows the first 100.
+**Choose a virtual environment**
+
+1. Open a local Python file and select **LSP ▸ Environment & Packages…**. Check the project path at the top.
+2. Select **Attach venv…** and choose the folder that contains `pyvenv.cfg`, such as `.venv`. The picker shows hidden folders. Only choose an environment you trust. The language server can run its Python interpreter.
+3. Filter the list by package name to see installed versions. Select **Refresh packages** after installing or removing a package. You can use the list with the server stopped.
+
+Kiri remembers the folder for this project. **Change venv…** switches environments. **Detach** restores the server’s default import settings and leaves the folder on disk. A running server restarts with the open buffers, including unsaved edits. If the server is stopped, start it when you want diagnostics.
+
+Kiri lists packages that have distribution metadata in the environment’s own `lib/python*/site-packages`. Packages inherited from the system or added only to the import path can be available to Python without appearing here.
+
+Kiri underlines errors with a solid line and other diagnostics with a dashed line. Hold the pointer over the underlined text for 140 ms to see the severity and message in larger type. Move off the text or press Escape to dismiss the tooltip. If diagnostics overlap, the tooltip lists each distinct message at the pointer. Open **LSP** for the list of diagnostics in the file. Select one to go to its line and column. The count includes all diagnostics. The menu shows the first 100.
 
 **Control-click a name** to go to its definition. Kiri opens the first local definition the server returns. In the same project, you can Control-click another name in the new tab straight away. A right-click still opens the context menu. Control-Shift-click still adds or removes a caret.
 

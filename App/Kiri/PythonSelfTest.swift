@@ -60,15 +60,58 @@ extension SelfTest {
             report(session.canComplete, "the server offers word completion")
             let marked = await pythonWait { (view.pythonUnderlines?.shownCount ?? 0) > 0 }
             report(marked, "the editor underlines the unknown name")
+            guard let underlines = view.pythonUnderlines, let rect = pythonRect("missing", in: view),
+                  let clean = pythonRect("local_value", in: view) else {
+                report(false, "the underlined and adjacent names are visible")
+                return
+            }
+            let point = NSPoint(x: rect.midX, y: rect.midY)
+            let stroke = NSPoint(x: rect.midX, y: rect.maxY - EditorEffects.caretWidth / 2)
+            let tip = underlines.toolTip(at: point)
+            let matching = session.issues.filter {
+                $0.line == first.line && $0.column == first.column && $0.endLine == first.endLine && $0.endColumn == first.endColumn
+            }
+            let messages = Set(matching.map { "\($0.severity) · \($0.message)" })
+            report(!messages.isEmpty && messages.allSatisfy { tip?.contains($0) == true } && underlines.toolTip(at: stroke) == tip,
+                   "the tooltip on the text and underline shows all diagnostics (\(messages.count))")
+            report(underlines.toolTip(at: NSPoint(x: clean.midX, y: clean.midY)) == nil, "unmarked text has no diagnostic tooltip")
 
-            _ = editor.replaceText(in: range, with: "another_name", actionName: "Edit")
-            report(view.pythonUnderlines == nil, "an edit removes old underlines")
-            let next = await pythonWait { session.issues.contains { $0.message.contains("another_name") } }
-            report(next && !session.issues.contains { $0.message.contains("missing") }, "diagnostics follow unsaved edits")
-            _ = editor.replaceText(in: (view.string as NSString).range(of: "another_name"), with: "42", actionName: "Fix")
             let forced = KiriTextView.forceCaretActive
             KiriTextView.forceCaretActive = true
             defer { KiriTextView.forceCaretActive = forced }
+            func hover(_ point: NSPoint) {
+                tab.container.pointerMoved(to: tab.container.convert(point, from: view))
+            }
+            let start = ProcessInfo.processInfo.systemUptime
+            hover(point)
+            let responder = view.window?.firstResponder
+            for _ in 0..<40 where underlines.shownTip == nil { await settle(10) }
+            guard let tipPanel = underlines.shownTip else {
+                report(false, "the diagnostic tooltip appears promptly on hover")
+                return
+            }
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1_000)
+            let size = tipPanel.frame.size
+            report(elapsed >= 100 && elapsed < 400, "the diagnostic tooltip appears promptly (\(elapsed) ms, \(size))")
+            report(size.height > rect.height && size.width <= 480, "the larger tooltip stays within its width limit")
+            report(tipPanel.ignoresMouseEvents && view.window?.firstResponder === responder,
+                   "the tooltip leaves clicks and focus with the editor")
+            if let tip, tip.count > 200 {
+                report(size.height > rect.height * 2 + Honey.gap * 2, "long diagnostics wrap onto several lines")
+            }
+            hover(stroke)
+            report(underlines.shownTip === tipPanel, "moving within a diagnostic keeps the tooltip open")
+            hover(NSPoint(x: clean.midX, y: clean.midY))
+            report(underlines.shownTip == nil && tipPanel.parent == nil, "leaving the diagnostic dismisses the tooltip")
+            hover(point)
+            _ = editor.replaceText(in: range, with: "another_name", actionName: "Edit")
+            report(view.pythonUnderlines == nil && underlines.toolTip(at: point) == nil, "an edit removes old underlines and tooltips")
+            let next = await pythonWait { session.issues.contains { $0.message.contains("another_name") } }
+            report(next && !session.issues.contains { $0.message.contains("missing") }, "diagnostics follow unsaved edits")
+            let refreshed = await pythonWait { view.pythonUnderlines?.toolTip(at: point)?.contains("another_name") == true }
+            report(refreshed, "the tooltip shows the new diagnostic after an edit")
+            _ = editor.replaceText(in: (view.string as NSString).range(of: "another_name"), with: "42", actionName: "Fix")
+            report(underlines.shownTip == nil, "an old hover cannot reopen after an edit")
             // The click flushes the pending edit before asking for the definition.
             pythonClick("local_value", in: view)
             let local = (view.string as NSString).range(of: "local_value")
@@ -125,10 +168,65 @@ extension SelfTest {
             let linkedIssue = await pythonWait { restarted.issues.contains { $0.message.contains("missing") } }
             report(linkedIssue && joined.server === restarted.server, "a symlink and an existing project tab share diagnostics support")
             report(unrelated.model.python == nil, "a matching path prefix outside the project stays disconnected")
-            joined.stopProject()
+            if let venv = environment["KIRI_TEST_PYTHON_VENV"], venv.hasPrefix("/") {
+                await pythonEnvironment(URL(fileURLWithPath: venv, isDirectory: true), tab: linked, sibling: sibling, outside: unrelated)
+            }
+            sibling.model.python?.stopProject()
             report(sibling.model.python == nil && linked.model.python == nil, "Stop Project Server disconnects all project tabs")
         } catch { report(false, error.localizedDescription) }
         report(previous == UserDefaults.standard.string(forKey: Prefs.pythonServerKey), "the test leaves the server preference alone")
+    }
+
+    private static func pythonEnvironment(_ folder: URL, tab: DocumentTab, sibling: DocumentTab, outside: DocumentTab) async {
+        let view = tab.container.textView
+        let source = "from kiri_venv_probe import from_venv\nfrom_venv(42)\nprint(venv_error)\n"
+        _ = tab.controller.replaceText(in: NSRange(location: 0, length: (view.string as NSString).length),
+                                       with: source, actionName: "Import")
+        guard let old = tab.model.python, await pythonWait({ old.issues.contains { $0.message.contains("kiri_venv_probe") } }),
+              let panel = tab.controller.showPythonPackages() else {
+            report(false, "the package is missing before attaching the environment")
+            return
+        }
+        defer { panel.close() }
+        let shown = await pythonWait { panel.sheet?.sheetParent != nil }
+        report(shown && panel.folder == nil, "the package sheet opens without an environment")
+        panel.choose()
+        guard await pythonWait({ panel.sheet?.attachedSheet is NSOpenPanel }),
+              let picker = panel.sheet?.attachedSheet as? NSOpenPanel else {
+            report(false, "Attach venv opens the folder picker")
+            return
+        }
+        report(picker.showsHiddenFiles && picker.canChooseDirectories && !picker.canChooseFiles,
+               "the environment picker accepts folders and shows hidden venvs")
+        picker.cancel(nil)
+        let cancelled = await pythonWait { panel.sheet?.attachedSheet == nil }
+        report(cancelled && panel.folder == nil && tab.model.python === old, "cancelling the picker leaves the server alone")
+        panel.load(folder)
+        guard await pythonWait({ !panel.loading }), let attached = tab.model.python, attached !== old else {
+            report(false, panel.problem ?? "attaching the environment restarts the server")
+            return
+        }
+        panel.query = "VENV-Pr"
+        report(panel.matches.count == 1 && panel.matches.first?.version == "2.3.4", "filtering finds the installed package and version")
+        let checked = await pythonWait {
+            attached.issues.contains { $0.line == 2 } && attached.issues.contains { $0.message.contains("venv_error") }
+        }
+        report(checked && !attached.issues.contains { $0.line == 1 } && view.string == source,
+               "the server resolves the import and checks the unsaved call against the installed package")
+        report(sibling.model.python?.server === attached.server && outside.model.python == nil,
+               "only this project's tabs use the new environment")
+        report(PythonPackages(root: panel.root).folder?.path == folder.path, "the project remembers its environment")
+        panel.load(panel.root)
+        let rejected = await pythonWait { !panel.loading && panel.problem != nil }
+        report(rejected && panel.folder?.path == folder.path && tab.model.python === attached,
+               "choosing an invalid folder keeps the attached environment")
+        panel.refresh()
+        let refreshed = await pythonWait { !panel.loading && panel.problem == nil }
+        report(refreshed && panel.matches.count == 1 && tab.model.python === attached, "refresh keeps the filter and server")
+        panel.detach()
+        let missing = await pythonWait { tab.model.python?.issues.contains { $0.message.contains("kiri_venv_probe") } == true }
+        report(missing && panel.packages.isEmpty && PythonProject.environment(for: panel.root) == nil,
+               "detaching restores default import resolution")
     }
 
     private static func openPython(_ file: URL) async -> DocumentTab? {
@@ -160,10 +258,14 @@ extension SelfTest {
         return done()
     }
 
-    private static func pythonClick(_ word: String, in view: KiriTextView) {
+    private static func pythonRect(_ word: String, in view: KiriTextView) -> NSRect? {
         let range = (view.string as NSString).range(of: word, options: .backwards)
-        guard range.location != NSNotFound, let window = view.window, let visible = view.visibleCharacters(),
-              let rect = view.rects(for: range.location..<NSMaxRange(range), near: visible).first else {
+        guard range.location != NSNotFound, let visible = view.visibleCharacters() else { return nil }
+        return view.rects(for: range.location..<NSMaxRange(range), near: visible).first
+    }
+
+    private static func pythonClick(_ word: String, in view: KiriTextView) {
+        guard let window = view.window, let rect = pythonRect(word, in: view) else {
             report(false, "the reference to \(word) is visible")
             return
         }

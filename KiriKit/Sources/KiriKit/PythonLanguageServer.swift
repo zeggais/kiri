@@ -34,6 +34,8 @@ public final class PythonLanguageServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "se.hellsoft.kiri.python", qos: .userInitiated)
     private let channel: any ByteChannel
     private let root: URL
+    private let environment: URL?
+    private var settings: JSON = [:]
     private var folders: [[String: String]] { [["name": root.lastPathComponent, "uri": root.absoluteString]] }
     private var framing = LSPFraming()
     private var state = State.starting
@@ -73,9 +75,12 @@ public final class PythonLanguageServer: @unchecked Sendable {
     private var closedVersions: [String: Int] = [:]
     private var requestID = 2 // IDs 1 and 2 belong to initialize and shutdown.
 
-    public init(root: URL, channel: any ByteChannel) {
-        self.root = root
+    public init(root: URL, channel: any ByteChannel, environment: URL? = nil) {
+        // Use the same path spelling for the workspace and its documents.
+        // ty treats /private/tmp and /tmp as different workspaces.
+        self.root = root.standardizedFileURL
         self.channel = channel
+        self.environment = environment
     }
 
     /// The selected program may be a script with an env shebang. Finder
@@ -112,7 +117,6 @@ public final class PythonLanguageServer: @unchecked Sendable {
             documents[file.path] = document
             if state == .running { didOpen(document); return }
             guard documents.count == 1 else { return }
-            channel.start { [self] event in queue.async { self.receive(event) } }
             // ty uses the process's working directory if only rootUri is set.
             let capabilities: JSON = [
                 "workspace": ["workspaceFolders": true],
@@ -120,10 +124,22 @@ public final class PythonLanguageServer: @unchecked Sendable {
                                  "publishDiagnostics": ["versionSupport": true], "synchronization": ["didSave": true]],
                 "general": ["positionEncodings": ["utf-16"]]
             ]
-            send(["id": 1, "method": "initialize", "params": [
+            var params: JSON = [
                 "processId": ProcessInfo.processInfo.processIdentifier,
                 "rootUri": root.absoluteString, "workspaceFolders": folders, "capabilities": capabilities
-            ] as JSON])
+            ]
+            if let environment {
+                guard let python = PythonEnvironment.interpreter(in: environment) else {
+                    fail("The selected Python environment has no executable bin/python or bin/python3.")
+                    return
+                }
+                // ty reads the folder during initialization. Pyright and Basedpyright
+                // take the interpreter path in the subsequent settings notification.
+                params["initializationOptions"] = ["configuration": ["environment": ["python": environment.path]]]
+                settings["python"] = ["pythonPath": python.path]
+            }
+            channel.start { [self] event in queue.async { self.receive(event) } }
+            send(["id": 1, "method": "initialize", "params": params])
             queue.asyncAfter(deadline: .now() + 15) { [weak self] in
                 if self?.state == .starting { self?.fail("The server did not initialize within 15 seconds.") }
             }
@@ -289,7 +305,7 @@ public final class PythonLanguageServer: @unchecked Sendable {
         state = .running
         notify("initialized", [:])
         // Basedpyright waits for client settings when workspace folders are enabled.
-        notify("workspace/didChangeConfiguration", ["settings": [:] as JSON])
+        notify("workspace/didChangeConfiguration", ["settings": settings])
         for doc in documents.values { didOpen(doc) }
     }
 
