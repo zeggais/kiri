@@ -24,12 +24,44 @@ final class KiriTextView: NSTextView {
         marksIfLoaded = marks
         return marks
     }
+
+    private(set) var pythonUnderlines: PythonUnderlines?
+
+    func setPythonDiagnostics(_ issues: [PythonLanguageServer.Diagnostic]) {
+        pythonUnderlines?.remove()
+        pythonUnderlines = nil
+        guard !issues.isEmpty, let editor = delegate as? EditorController else { return }
+        pythonUnderlines = PythonUnderlines(textView: self, issues: issues, lines: editor.currentLineIndex)
+        pythonUnderlines?.setNeedsUpdate()
+    }
+
     /// The carets besides the selection, in multi-line editing.
     private(set) lazy var carets = EditorCarets(textView: self)
     /// How the editor animates now (`setAnimation`).
     private(set) var animation = EditorAnimation.none
 
     private var model: EditorModel? { (delegate as? EditorController)?.model }
+
+    // MARK: Python completion
+
+    private var pythonWords: [String]?
+
+    override func complete(_ sender: Any?) {
+        if let python = model?.python, python.canComplete { python.complete() }
+        else { super.complete(sender) }
+    }
+
+    func showPythonCompletions(_ words: [String]) {
+        pythonWords = words
+        defer { pythonWords = nil }
+        super.complete(nil)
+    }
+
+    override func completions(forPartialWordRange range: NSRange, indexOfSelectedItem index: UnsafeMutablePointer<Int>) -> [String]? {
+        guard let pythonWords else { return super.completions(forPartialWordRange: range, indexOfSelectedItem: index) }
+        let prefix = (string as NSString).substring(with: range)
+        return pythonWords.filter { $0.hasPrefix(prefix) && $0 != prefix }
+    }
 
     // MARK: Find
 
@@ -59,6 +91,7 @@ final class KiriTextView: NSTextView {
     /// With none open it does nothing. (NSTextView has no `cancelOperation`
     /// to call: that raises.)
     override func cancelOperation(_ sender: Any?) {
+        pythonUnderlines?.hideTip()
         if let changes = (delegate as? EditorController)?.gitChanges, changes.peek.isShown {
             changes.hidePeek()
         } else if let blame = (delegate as? EditorController)?.blame, blame.card.isShown {
@@ -144,7 +177,22 @@ final class KiriTextView: NSTextView {
         event.type == .leftMouseDown && event.modifierFlags.intersection([.control, .shift, .option, .command]) == [.control, .shift]
     }
 
+    /// Keep the system context menu for right-click and for editors without a server.
+    private func isDefinitionClick(_ event: NSEvent) -> Bool {
+        event.type == .leftMouseDown &&
+            event.modifierFlags.intersection([.control, .shift, .option, .command]) == .control &&
+            model?.python?.canDefine == true
+    }
+
     override func mouseDown(with event: NSEvent) {
+        pythonUnderlines?.hideTip()
+        if isDefinitionClick(event), let window, let python = model?.python {
+            window.makeFirstResponder(self)
+            carets.collapse()
+            let point = window.convertPoint(toScreen: event.locationInWindow)
+            python.definition(at: characterIndex(for: point))
+            return
+        }
         if isCaretClick(event) {
             window?.makeFirstResponder(self)
             carets.toggle(at: characterIndexForInsertion(at: convert(event.locationInWindow, from: nil)))
@@ -155,7 +203,10 @@ final class KiriTextView: NSTextView {
         super.mouseDown(with: event)
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? { isCaretClick(event) ? nil : super.menu(for: event) }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        pythonUnderlines?.hideTip()
+        return isCaretClick(event) || isDefinitionClick(event) ? nil : super.menu(for: event)
+    }
 
     #if DEBUG || KIRI_SELFTEST
     /// The self-test's window isn't key, and its clicks are to count.
@@ -241,6 +292,8 @@ final class KiriTextView: NSTextView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        pythonUnderlines?.hideTip()
+        pythonUnderlines?.setNeedsUpdate()
         keyObservers.forEach(NotificationCenter.default.removeObserver)
         keyObservers = []
         guard let window else { return }
@@ -266,7 +319,10 @@ final class KiriTextView: NSTextView {
         }
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
-                [weak self] _ in MainActor.assumeIsolated { self?.caretsMayHaveMoved() }
+                [weak self] _ in MainActor.assumeIsolated {
+                    if name == NSWindow.didResignKeyNotification { self?.pythonUnderlines?.hideTip() }
+                    self?.caretsMayHaveMoved()
+                }
             })
         }
     }
@@ -283,6 +339,7 @@ final class KiriTextView: NSTextView {
     }
 
     override func resignFirstResponder() -> Bool {
+        pythonUnderlines?.hideTip()
         let ok = super.resignFirstResponder()
         if ok { model?.find.editorFocusChanged(hasFocus: false) }
         DispatchQueue.main.async { [weak self] in self?.caretsMayHaveMoved() }
@@ -300,6 +357,7 @@ final class KiriTextView: NSTextView {
         super.layout()
         caretsMayHaveMoved()
         marksIfLoaded?.setNeedsUpdate()
+        pythonUnderlines?.setNeedsUpdate()
     }
 
     override func drawBackground(in rect: NSRect) {
@@ -371,6 +429,7 @@ final class KiriTextView: NSTextView {
         effects?.updateColors()
         carets.updateColors()
         marksIfLoaded?.updateColors()
+        pythonUnderlines?.setNeedsUpdate()
         needsDisplay = true
     }
 
@@ -380,6 +439,7 @@ final class KiriTextView: NSTextView {
         effects?.updateColors()
         carets.updateColors()
         marksIfLoaded?.updateColors()
+        pythonUnderlines?.setNeedsUpdate()
         if let tlm = textLayoutManager { tlm.invalidateLayout(for: tlm.documentRange) }
         needsDisplay = true
     }
@@ -685,7 +745,13 @@ final class EditorContainerView: NSView {
 
     /// `point` is in this view's coordinates.
     func pointerMoved(to point: NSPoint) {
+        textView.pythonUnderlines?.hover(at: textView.convert(point, from: self))
         onPointer?(NSPoint(x: point.x, y: isFlipped ? bounds.height - point.y : point.y), bounds.size)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        textView.pythonUnderlines?.hideTip()
     }
 
     override func layout() {
@@ -698,6 +764,7 @@ final class EditorContainerView: NSView {
     }
 
     @objc private func scrolled() {
+        textView.pythonUnderlines?.hideTip()
         gutter.needsDisplay = true
         gutter.pointerLeft()
         if showsBlame {

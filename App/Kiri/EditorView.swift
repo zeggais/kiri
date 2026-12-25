@@ -13,6 +13,7 @@ import SwiftUI
     /// (`EditorCarets`), nil while it is off.
     var multiLineCount: Int?
     var language = Language.plainText
+    var python: EditorPython? { didSet { oldValue?.stop() } }
     /// The room the status bar keeps for the position, so it doesn't change
     /// width as the caret moves.
     var positionReserve = StatusText.Reserve()
@@ -408,6 +409,7 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         view.onScroll = { [weak self, weak view] in
             self?.highlighter?.visibleRangeChanged()
             view?.textView.marksIfLoaded?.setNeedsUpdate()
+            view?.textView.pythonUnderlines?.setNeedsUpdate()
             view?.textView.carets.update()
             // (The card was beside a line that has moved.)
             self?.blame?.hideCard()
@@ -427,7 +429,10 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         // Carets are of the text that goes.
         textView.carets.leave()
         // An indentation picked, or given by a folder, was the other file's.
-        if self.document !== document { model.indentation = Indentation(setting: Prefs.indent) }
+        if self.document !== document {
+            model.python = nil
+            model.indentation = Indentation(setting: Prefs.indent)
+        }
         if let old = self.document, old !== document, old.editor === self { old.editor = nil }
         self.document = document
         document.editor = self
@@ -462,6 +467,7 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         // (Revert to Saved too: what git says of the file's text.)
         blame?.documentChanged(document)
         gitChanges?.documentChanged(document)
+        model.python?.edited()
     }
 
     /// Another document takes this editor (the preview tab going from
@@ -562,6 +568,7 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
                 documentEdited(editedRange)
                 blame?.edited(before: before, after: lineIndex, old: old, new: editedRange, lineCount: gitLineCount)
                 gitChanges?.edited()
+                model.python?.edited()
             }
             highlighter?.lastEdit = editedRange
             textView?.carets.textEdited(old: old, newLength: editedRange.length)

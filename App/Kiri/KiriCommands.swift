@@ -459,7 +459,10 @@ struct KiriCommands: Commands {
     static let discussionPage = URL(string: "https://github.com/ErikHellman/kiri/discussions/77")!
 
     private var languageBinding: Binding<Language> {
-        Binding(get: { editor?.language ?? .plainText }, set: { editor?.language = $0 })
+        Binding(get: { editor?.language ?? .plainText }, set: { language in
+            editor?.language = language
+            editor?.controller?.languageCommitted()
+        })
     }
 
     private func tabTitle(_ n: Int) -> String {

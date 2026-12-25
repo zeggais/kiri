@@ -19,6 +19,27 @@ enum Prefs {
     /// The gutter marks lines changed since the last commit (View ▸ Git
     /// Changes, `EditorChanges`); absent means on.
     static let gitChangesKey = "gitChanges"
+    /// Last executable chosen by the user. Each project needs an explicit start.
+    static let pythonServerKey = "pythonLanguageServer"
+    /// Local project root to the virtual environment chosen for it.
+    static let pythonEnvironmentsKey = "pythonVirtualEnvironments"
+    static var pythonEnvironments: [String: String] {
+        get {
+            #if DEBUG || KIRI_SELFTEST
+            if SelfTest.isTestLaunch {
+                let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+                return arguments[pythonEnvironmentsKey] as? [String: String] ?? [:]
+            }
+            #endif
+            return UserDefaults.standard.dictionary(forKey: pythonEnvironmentsKey) as? [String: String] ?? [:]
+        }
+        set {
+            #if DEBUG || KIRI_SELFTEST
+            if SelfTest.isTestLaunch { SelfTest.setArgument(pythonEnvironmentsKey, plist: newValue); return }
+            #endif
+            UserDefaults.standard.set(newValue, forKey: pythonEnvironmentsKey)
+        }
+    }
     /// The editor's font family (`EditorFont`), absent for SF Mono.
     static let editorFontKey = "editorFont"
     /// How wide the folder sidebar is, in points (`SidebarWidth`): set by

@@ -61,6 +61,9 @@ cd KiriKit && swift test
 | Git marks of the sidebar: what git writes, folders, colors, 20,000 files | `GitStatusTests` |
 | Filters that a repository names | `GitFiltersTests` |
 | Status bar texts | `StatusTextTests` |
+| LSP message lengths, fragments and invalid input | `LSPFramingTests` |
+| Virtual environment validation, package metadata in files and directories, and sorting | `PythonEnvironmentTests` |
+| Python server arguments, environment checks at startup, server capabilities, word completion filters, shared workspaces, document versions, diagnostic routing, concurrent lookups, reopening files and shutdown | `PythonLanguageServerTests` |
 | Indentation: reading it from a text, and the order of its sources | `IndentationTests` |
 | `.editorconfig`: patterns, sections, nearer files | `EditorConfigTests` |
 | Text zoom | `TextZoomScaleTests` |
@@ -93,7 +96,7 @@ Kiri.app/Contents/MacOS/Kiri <file> -Kiri<Name>Test YES -ApplePersistenceIgnoreS
 |---|---|
 | [`-KiriSelfTest`](#-kiriselftest) | Typing, saving, recovery, revert, `kiri -w` |
 | [`-KiriBehaviorTest`](#-kiribehaviortest) | The main window and its features |
-| [`-KiriPaletteTest`](#parts-of--kiribehaviortest) | Command palette, language picker, Go to Line |
+| [`-KiriPaletteTest`](#parts-of--kiribehaviortest) | Command palette, language picker, Go to Line. Use the Swift sample described below. |
 | [`-KiriSidebarTest`](#parts-of--kiribehaviortest) | Folder sidebar |
 | [`-KiriSidebarRowsTest`](#-kirisidebarrowstest) | Folder sidebar with thousands of files |
 | [`-KiriSidebarGitTest`](#-kirisidebargittest) | Git marks of the folder sidebar |
@@ -105,6 +108,7 @@ Kiri.app/Contents/MacOS/Kiri <file> -Kiri<Name>Test YES -ApplePersistenceIgnoreS
 | [`-KiriChangesTest`](#-kirichangestest) | Git changes |
 | [`-KiriBranchTest`](#-kiribranchtest) | Git branch |
 | [`-KiriTitleBarTest`](#-kirititlebartest) | A double-click on the top bar |
+| [`-KiriPythonTest`](#-kiripythontest) | Python diagnostics and Control-click with ty, Pyright or Basedpyright |
 | [`-KiriIndentTest`](#-kiriindenttest) | Tab, ⇧Tab and the indentation of a file |
 | [`-KiriMultiCaretTest`](#-kirimulticarettest) | Multi-line editing |
 | [`-KiriSplitTest`](#-kirisplittest) | Side by side |
@@ -157,6 +161,8 @@ Kiri.app/Contents/MacOS/Kiri <file> -Kiri<Name>Test YES -ApplePersistenceIgnoreS
 Each of these flags runs one part alone.
 
 **`-KiriPaletteTest`**
+
+Use a temporary `sample.swift` with LF line endings. Put `let name = "Kiri"` on the first line and `print(name)` on the next 20 lines. The test needs Swift commands, the word `name` and a position at line 12, column 7.
 
 - The keys ⌘K, ⌘P and ⌘L. The palette and the find bar are never open together.
 - The rows from the menu bar, and the menu items that the palette leaves out.
@@ -272,6 +278,14 @@ The window must not be covered. The test is also part of `-KiriBehaviorTest`. It
 - A double-click on the empty part of the top bar zooms the window, and another one brings the size back. With Fill, another one leaves the window filled, as macOS does.
 - With Do Nothing, the window stays as it is. With Minimize, it goes to the Dock.
 - One click changes nothing.
+
+### `-KiriPythonTest`
+
+Set `KIRI_TEST_PYTHON_SERVER` to the absolute path of a trusted `ty`, `pyright-langserver` or `basedpyright-langserver` executable. Launch the test build with a temporary text file, `-KiriPythonTest YES -ApplePersistenceIgnoreState YES`.
+
+The test opens a temporary Python file in the editor and starts the server explicitly. It checks UTF-16 positions, completion support and diagnostic underlines. It moves the pointer onto a diagnostic and checks that the tooltip opens promptly, leaves focus and clicks in the editor and stays open over the same word. It checks that moving off the word hides the tooltip and an edit cancels a pending tooltip. It sends Control-clicks through the window to find a local definition, then follows imports from `test file.py` to `helper.py` to `kiri_values/__init__.py`. It closes the first tab before the second jump, edits the middle file and checks for fresh diagnostics. All three tabs must use the same server. Closing the last tab ends the session. The test restarts the server through a symbolic link, verifies that only existing tabs in the same project join and stops the server from a sibling tab. It switches a tab to plain text, previews Python and checks that only selecting Python reconnects the tab. The original file and server preference must stay unchanged.
+
+To check the environment picker and import resolution, also set `KIRI_TEST_PYTHON_VENV` to an absolute path to a trusted test venv outside the project. Give it a typed package named `kiri-venv-probe`, version `2.3.4`, with a `py.typed` file and a function `from_venv(value: str) -> str` in `kiri_venv_probe/__init__.py`. The default interpreter must lack the package. The test opens the sheet, checks that the folder picker shows hidden environments, cancels the picker and supplies the folder directly. It checks filtering, import resolution and type checking in an unsaved buffer, project isolation, invalid selections, refresh and detachment. A nested file must stay connected after a new `pyproject.toml` appears in its folder and the server restarts. The test keeps settings in memory.
 
 ### `-KiriIndentTest`
 

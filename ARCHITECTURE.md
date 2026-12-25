@@ -110,6 +110,7 @@ Rules for dependencies:
 | Area | Files |
 |---|---|
 | Text model | `TextFile`, `LineIndex`, `Language`, `Syntax` (token types and the fallback lexer), `LineHighlighter` (the colors of formats that work line by line), `CommentToggle`, `TextEdits`, `MultiCaret`, `Indentation` (what a file indents with, and why), `EditorConfig` (the indentation in `.editorconfig` files) |
+| Python language servers | `PythonLanguageServer` (LSP session), `LSPFraming` (JSON messages on a byte stream), `PythonEnvironment` (virtual environment and package metadata) |
 | Marks on a PDF | `PageMarks` (kinds and colors of marks, the corners of a marked line, the PDFs that Kiri does not change, the check of a saved PDF), `PageNotes` (tools, the style of a text box, formatted text, places on turned pages and of the card), `PageInk` (the lines of the pen: smooth, with few points, cut at the edge of the page), `PDFFontLengths` (a repair of what macOS writes) |
 | CSV tables | `CSVTable` (records, cells, separator, copied text), `TableNumber` (numbers and the format of a column), `TableOrder` (the sort), `TableColumn` (the different values of a column), `TableFilter` (conditions, value lists and the rows that pass) |
 | Search | `TextSearch`, `PageSearch` (a PDF, page by page), `FuzzyMatch`, `LanguageSearch`, `SidebarSearch`, `LargeFileSearch` |
@@ -362,6 +363,7 @@ The effects are Core Animation layers above or below the text. They never change
 |---|---|
 | `EditorEffects` | The gliding caret, the current line, the matching bracket |
 | `EditorMarks` | Find matches, only in the visible area |
+| `PythonUnderlines` | Visible diagnostic ranges and a nonactivating tooltip panel |
 | `CaretLayers` | The extra carets and selections of multi-line editing |
 
 ### Multi-line editing
@@ -404,6 +406,16 @@ sequenceDiagram
 - `FallbackHighlighter` (KiriKit) handles formats without a grammar, such as TOML, INI, XML, SQL and Dockerfile. It also handles files that are too large for Tree-sitter.
 - Offsets in the app are UTF-16 code units. Tree-sitter uses bytes of UTF-16 text, so a byte offset is two times the UTF-16 offset.
 - To add a language, follow the steps in [KiriKit/AGENTS.md](KiriKit/AGENTS.md).
+
+### Python language servers
+
+The status bar starts one `PythonProject` per local workspace on request. The root is the open sidebar folder if it contains the file. Otherwise Kiri walks up to an active root, a root with a saved environment or the first directory containing `pyproject.toml`, `ty.toml`, `pyrightconfig.json` or `.git`, falling back to the file’s directory. Existing and newly opened Python tabs under that root share one server. Each `EditorPython` owns its tab’s diagnostics, text version and pending lookup.
+
+`PythonLanguageServer` assigns request IDs across tabs and maps each reply back to the requesting document and its local ID. Versions for a URI keep increasing if the tab closes and reopens. `PythonLanguageServer` runs the executable through `ProcessChannel`. It passes the root in both `rootUri` and `workspaceFolders`. It sends client settings after initialization so Basedpyright starts analysis. The settings are empty by default. It negotiates full or incremental synchronization. For incremental servers a change replaces the entire previous range.
+
+The `PythonPackages` sheet scans a selected environment on a background task. `PythonEnvironment` validates `pyvenv.cfg` and the executable in `bin` on selection and before server startup. The package scan reads the name and version from `.dist-info/METADATA`, `.egg-info/PKG-INFO` or a single `.egg-info` file without executing Python. Changing the environment restarts only a running server for that root and reopens its current buffers under the same root. Kiri skips root discovery during this restart. The client sends ty the environment folder in `initializationOptions.configuration.environment.python`. It sends Pyright and Basedpyright the interpreter path in `settings.python.pythonPath`, preserving the symlink inside the environment.
+
+The editor sends a snapshot after a typing pause and flushes pending edits before a save notification. Completion and definition requests first flush pending edits in every tab of the project. It discards diagnostics for another file or an older version. Unversioned diagnostics refer to the latest snapshot sent. `KiriTextView` offers plain completion names through AppKit if the selection and text still match. For servers that advertise `definitionProvider`, Control-click requests `textDocument/definition` at the clicked UTF-16 position. The editor ignores superseded requests. It uses Go to Line in the current document or `SidebarOpen` for another local file. Closing a tab or changing its file or language detaches that document. Selecting Python joins an active project. Previewing a language in the palette leaves the connection unchanged. The last document to disconnect shuts the server down. Stop Project Server disconnects all members.
 
 ### Find
 
@@ -740,6 +752,7 @@ The app targets use Swift 6 with the main actor as the default isolation. Code t
 |---|---|---|
 | Typing, layout, drawing, reading and writing documents | Main thread | – |
 | Tree-sitter parsing | Queue `se.hellsoft.kiri.syntax`, one for each editor | A snapshot with a version. An old version is not used |
+| Python language server | Serial queue `se.hellsoft.kiri.python` and subprocess pipes | The main thread checks the tab, document and version |
 | Find in long texts | Queue `se.hellsoft.kiri.find` | Matches. A cancel token stops an old search |
 | Line count and search in large files | Queue `se.hellsoft.kiri.large-file` and all cores | Progress and results in steps |
 | Markdown, a calendar or a mail to HTML | Detached task | HTML for the web view |
@@ -767,6 +780,8 @@ Rules:
 | Data | Location |
 |---|---|
 | Settings (`Prefs`) | `UserDefaults` of `se.hellsoft.kiri` |
+| Last Python server executable path | `UserDefaults`, key `pythonLanguageServer` |
+| Selected virtual environment path by Python project root | `UserDefaults`, key `pythonVirtualEnvironments` |
 | Changed shortcuts | `UserDefaults`, key `keyboardShortcuts` |
 | The question for feedback: number of days, last day, asked | `UserDefaults`, keys `feedbackAskDays`, `feedbackAskLastDay` and `feedbackAsked`. Kiri does not send the first two |
 | Position in each file, and page and zoom of each PDF | `UserDefaults`, key `KiriFilePositions`. The key of an entry is the SHA-256 hash of the path |
@@ -800,6 +815,7 @@ Kiri opens files that the user did not write. Treat their content as untrusted.
 | Documents of Office and iWork | Quick Look draws them, and macOS decides what it loads. In tests it loaded no picture and no template from the network. A web link opens in the browser without a question. Links to files, to mail and to other apps did nothing. Kiri cannot check a link before it opens, because the public API has no call for it. An iWork file from before 2013 shows a PDF in another process: `DocumentShield` takes all clicks on it. Kiri does not get the password |
 | Mermaid diagrams | DOMPurify cleans the result. The page shows it as an image |
 | Git | No file-system monitor, no text conversion programs, no filters, no server, no signature programs and no prompts from the repository's configuration. See section 9 |
+| Python LSP | The user selects a trusted local executable and starts it per project. It receives the paths and unsaved text of open Python files in the project. Kiri rejects server requests to edit the workspace. It never uses a project file to select a server. The server may run the interpreter of a virtual environment the user selects |
 | Hosts | ssh of macOS checks the key of the host. Kiri shows the fingerprint of a new host and refuses a changed key. A host name cannot start with `-`, and `--` comes before it. Each path in a script is quoted. Agent, X11 and port forwarding are off. Kiri never writes to `~/.ssh/config` |
 | Text from a host | SFTP messages have a size limit. Kiri ignores text that the shell of the host prints first. Control characters are removed from messages |
 | Passwords for hosts and sudo | In memory until Kiri quits, or in the Keychain with Remember. Kiri keeps a password or a passphrase only when it is sure that ssh or sudo accepted it. ssh asks again for a wrong one, up to `NumberOfPasswordPrompts` (`ssh -G`). If there are jump hosts (`ProxyJump`), the smallest number counts. Thus Kiri does not keep the answer to the last try. It never keeps a one-time code. `kiri-askpass` reaches Kiri only through a socket in a private folder |
@@ -820,9 +836,15 @@ These values are in the code. Search for the name before you change one, and cor
 |---|---|---|
 | A file opens in the large-file viewer | 50 MB | `KiriDocument` |
 | Tree-sitter limit, then the fallback lexer | 10 MB | `SyntaxHighlighter` |
+| Package metadata read per distribution | First 64 KiB | `PythonEnvironment` |
+| Python LSP text / typing pause | 1,048,576 UTF-16 units / 250 ms | `EditorPython` |
+| LSP header / body | 8 KiB / 8 MiB | `LSPFraming` |
+| LSP initialization / shutdown timeout | 15 s / 2 s | `PythonLanguageServer` |
+| Python diagnostic hover delay / maximum tooltip width | 140 ms / 480 pt | `PythonUnderlines` |
+| LSP menu | First 100 diagnostics, 250 characters each | `EditorStatusBar` |
 | Time limit for one parse | 2 s | `SyntaxEngine` |
 | Find on the main thread | 300,000 UTF-16 units | `FindController` |
-| Marked matches in the visible area | 3,000 | `EditorMarks` |
+| Find matches and Python underline segments in the visible area | 3,000 each | `EditorMarks`, `PythonUnderlines` |
 | Text that Kiri reads to find the indentation | 65,536 UTF-16 units or 200 indented lines | `IndentStyle` |
 | Indentation again after typing stops | 0.3 s | `EditorController` |
 | Largest `.editorconfig` / longest pattern in it | 128 KB / 1,024 characters | `EditorConfig` |

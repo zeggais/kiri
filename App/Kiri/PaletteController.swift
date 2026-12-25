@@ -299,6 +299,8 @@ struct PaletteRow: Equatable, Identifiable {
     @ObservationIgnored private var previewing: Preview?
     /// The document's language before one was previewed.
     @ObservationIgnored private var languageBefore: Language?
+    /// Previewing a language does not opt a document into a running server.
+    var committedLanguage: Language? { languageBefore ?? model?.language }
     @ObservationIgnored private var languageWork: DispatchWorkItem?
     @ObservationIgnored private var mainObservers: [NSObjectProtocol] = []
 
@@ -377,6 +379,7 @@ struct PaletteRow: Equatable, Identifiable {
             if case .look = previewing { ThemePreview.shared.end() }
             setLanguage(language)
             languageBefore = nil
+            controller?.languageCommitted()
         }
         previewing = nil
     }
@@ -846,7 +849,7 @@ struct PaletteRow: Equatable, Identifiable {
     /// from.
     private func searchLanguages() {
         // (The one in force: not one that is only being shown.)
-        let current = languageBefore ?? model?.language
+        let current = committedLanguage
         rows = LanguageSearch.search(query).map { hit in
             let icon = FileIcon.of(hit.language)
             return PaletteRow(action: .language(hit.language), symbol: icon.symbol, tint: icon.tint, title: hit.language.name,

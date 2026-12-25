@@ -27,6 +27,18 @@ enum SelfTest {
     // swiftlint:disable:next cyclomatic_complexity function_body_length - a branch for each launch flag
     static func run(textView: NSTextView) {
         if isTestLaunch { closeDocumentsWhenStopped() }
+        if UserDefaults.standard.bool(forKey: "KiriPythonTest"), !started {
+            started = true
+            Task { @MainActor in
+                await settle()
+                await pythonStage()
+                reportStayedInTheBackground()
+                print("SELFTEST DONE python")
+                fflush(stdout)
+                quit()
+            }
+            return
+        }
         if UserDefaults.standard.bool(forKey: "KiriBehaviorTest"), !started {
             started = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { behavior(textView) }
