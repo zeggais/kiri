@@ -46,6 +46,25 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func missingEnvironmentConfig() async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: folder.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        try files.createSymbolicLink(at: folder.appendingPathComponent("bin/python"), withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+        let channel = PythonChannel()
+        defer { channel.close() }
+        let server = PythonLanguageServer(root: file.deletingLastPathComponent(), channel: channel, environment: folder)
+        let events = AsyncStream<PythonLanguageServer.Event>.makeStream()
+        var replies = events.stream.makeAsyncIterator()
+        var requests = channel.requests.stream.makeAsyncIterator()
+        server.open(file: file, text: "") { events.continuation.yield($0) }
+        try #require(await requests.next() == nil)
+        guard case .failed(let reason) = await replies.next() else { Issue.record("Missing error"); return }
+        #expect(reason.contains("pyvenv.cfg"))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func selectedEnvironment() async throws {
         let files = FileManager.default
         let folder = files.temporaryDirectory.appendingPathComponent("Kiri venv \(UUID().uuidString)")
@@ -107,7 +126,7 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         #expect(open?["languageId"] as? String == "python")
         #expect(open?["text"] as? String == "x\n# 🍯")
         #expect(open?["version"] as? Int == 2)
-        guard case .ready(true) = await replies.next() else { Issue.record("Missing ready event"); return }
+        guard case .ready(true, false) = await replies.next() else { Issue.record("Wrong capabilities"); return }
 
         try channel.reply(["id": "folders", "method": "workspace/workspaceFolders"])
         let workspace = try PythonChannel.decode(await requests.next())
@@ -146,9 +165,16 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         server.complete(file: file, id: 3, line: 0, character: 9)
         let request = try await next("textDocument/completion")
         #expect(request["position"] as? [String: Int] == ["line": 0, "character": 9])
-        try channel.reply(["id": 3, "result": ["items": [["label": "missing"], ["label": "call()"]]]])
+        let candidates: [JSON] = [
+            ["label": "missing"], ["label": "call()"], ["label": "missing"],
+            ["label": "Counter", "additionalTextEdits": [["newText": "from collections import Counter\n"]]],
+            ["label": "snippet", "insertTextFormat": 2], ["label": "call", "insertText": "call()"],
+            ["label": "edit", "textEdit": ["newText": "other"]], ["label": "command", "command": ["command": "import"]],
+            ["label": "value", "textEdit": ["newText": "value"]]
+        ]
+        try channel.reply(["id": 3, "result": ["items": candidates]])
         guard case .completions(3, let words) = await replies.next() else { Issue.record("Missing words"); return }
-        #expect(words == ["missing"])
+        #expect(words == ["missing", "value"])
 
         server.close(file: file)
         _ = try await next("textDocument/didClose")
@@ -166,11 +192,12 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         var requests = channel.requests.stream.makeAsyncIterator()
         server.open(file: file, text: "print('🍯', name)") { events.continuation.yield($0) }
         _ = await requests.next()
-        try channel.reply(["id": 1, "result": ["capabilities": ["textDocumentSync": 1]]])
+        let capabilities: JSON = ["textDocumentSync": 1, "definitionProvider": true]
+        try channel.reply(["id": 1, "result": ["capabilities": capabilities]])
         _ = await requests.next() // initialized
         _ = await requests.next() // didChangeConfiguration
         _ = await requests.next() // didOpen
-        _ = await replies.next()
+        guard case .ready(false, true) = await replies.next() else { Issue.record("Wrong capabilities"); return }
         defer { channel.close() }
 
         func ask(_ id: Int) async throws {
@@ -262,13 +289,14 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         open(third)
         server.close(file: third)
         _ = try await next("initialize")
-        try channel.reply(["id": 1, "result": ["capabilities": ["textDocumentSync": 2, "completionProvider": [:]] as JSON]])
+        let capabilities: JSON = ["textDocumentSync": 2, "completionProvider": [:], "definitionProvider": [:]]
+        try channel.reply(["id": 1, "result": ["capabilities": capabilities]])
         _ = try await next("initialized")
         _ = try await next("workspace/didChangeConfiguration")
         var opened = Set<String>()
         for _ in 0..<2 {
             let info = try await document("didOpen")
-            guard case .some((let url, .ready(true))) = await replies.next() else {
+            guard case .some((let url, .ready(true, true))) = await replies.next() else {
                 Issue.record("Missing ready event")
                 return
             }
@@ -279,7 +307,7 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         open(third)
         let late = try await document("didOpen")
         #expect(late["uri"] as? String == third.absoluteString)
-        guard case .some((third, .ready(true))) = await replies.next() else { Issue.record("Third file not ready"); return }
+        guard case .some((third, .ready(true, true))) = await replies.next() else { Issue.record("Third file not ready"); return }
 
         // All three editors reuse the same local ID. Replies arrive out of order.
         server.definition(file: file, id: 3, line: 0, character: 0)

@@ -181,7 +181,7 @@ final class KiriTextView: NSTextView {
     private func isDefinitionClick(_ event: NSEvent) -> Bool {
         event.type == .leftMouseDown &&
             event.modifierFlags.intersection([.control, .shift, .option, .command]) == .control &&
-            model?.python?.ready == true
+            model?.python?.canDefine == true
     }
 
     override func mouseDown(with event: NSEvent) {

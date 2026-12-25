@@ -22,7 +22,7 @@ public final class PythonLanguageServer: @unchecked Sendable {
     }
 
     public enum Event: Sendable {
-        case ready(completion: Bool)
+        case ready(completion: Bool, definition: Bool)
         case diagnostics(version: Int, [Diagnostic])
         case completions(id: Int, [String])
         case definition(id: Int, Location?)
@@ -42,6 +42,7 @@ public final class PythonLanguageServer: @unchecked Sendable {
     private var failure: String?
     private var incremental = false
     private var completion = false
+    private var definition = false
     private var saveIncludesText: Bool?
     private enum Lookup: String { case completion, definition }
 
@@ -129,8 +130,10 @@ public final class PythonLanguageServer: @unchecked Sendable {
                 "rootUri": root.absoluteString, "workspaceFolders": folders, "capabilities": capabilities
             ]
             if let environment {
-                guard let python = PythonEnvironment.interpreter(in: environment) else {
-                    fail("The selected Python environment has no executable bin/python or bin/python3.")
+                let python: URL
+                do { python = try PythonEnvironment.interpreter(in: environment) }
+                catch {
+                    fail(error.localizedDescription)
                     return
                 }
                 // ty reads the folder during initialization. Pyright and Basedpyright
@@ -280,13 +283,23 @@ public final class PythonLanguageServer: @unchecked Sendable {
                 return
             }
             let items = result?["items"] as? [JSON] ?? message["result"] as? [JSON] ?? []
-            // AppKit inserts one word. Never apply snippets or extra workspace edits.
-            let words = items.compactMap { item -> String? in
-                guard let word = item["label"] as? String, !word.isEmpty,
-                      word.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
-                return word
-            }
-            doc.report(.completions(id: lookup.editorID, words))
+            doc.report(.completions(id: lookup.editorID, Self.words(in: items)))
+        }
+    }
+
+    /// AppKit inserts just the label. Omit suggestions that need an import,
+    /// a snippet or a different replacement, and keep the server's order.
+    private static func words(in items: [JSON]) -> [String] {
+        var seen = Set<String>()
+        return items.compactMap { item in
+            guard let word = item["label"] as? String, !word.isEmpty,
+                  word.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }),
+                  item["insertTextFormat"] as? Int != 2, item["command"] == nil,
+                  (item["additionalTextEdits"] as? [JSON])?.isEmpty != false,
+                  (item["insertText"] as? String ?? word) == word,
+                  ((item["textEdit"] as? JSON)?["newText"] as? String ?? word) == word,
+                  seen.insert(word).inserted else { return nil }
+            return word
         }
     }
 
@@ -300,6 +313,8 @@ public final class PythonLanguageServer: @unchecked Sendable {
         }
         incremental = kind == 2
         completion = capabilities["completionProvider"] is JSON
+        let provider = capabilities["definitionProvider"]
+        definition = provider as? Bool == true || provider is JSON
         if let save = options?["save"] as? JSON { saveIncludesText = save["includeText"] as? Bool ?? false }
         if options?["save"] as? Bool == true { saveIncludesText = false }
         state = .running
@@ -314,7 +329,7 @@ public final class PythonLanguageServer: @unchecked Sendable {
         let item: JSON = ["uri": doc.file.absoluteString, "languageId": "python",
                           "version": doc.serverVersion, "text": doc.text]
         notify("textDocument/didOpen", ["textDocument": item])
-        if state == .running { doc.report(.ready(completion: completion)) }
+        if state == .running { doc.report(.ready(completion: completion, definition: definition)) }
     }
 
     private static func localFile(_ value: Any?) -> URL? {

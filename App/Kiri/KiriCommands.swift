@@ -461,7 +461,7 @@ struct KiriCommands: Commands {
     private var languageBinding: Binding<Language> {
         Binding(get: { editor?.language ?? .plainText }, set: { language in
             editor?.language = language
-            if language != .python { editor?.python = nil }
+            editor?.controller?.languageCommitted()
         })
     }
 

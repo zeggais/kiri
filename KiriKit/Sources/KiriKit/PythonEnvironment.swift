@@ -24,13 +24,7 @@ public struct PythonEnvironment: Sendable {
     }
 
     /// Keep the link inside bin even when it points at a shared Python.
-    public static func interpreter(in folder: URL) -> URL? {
-        guard folder.isFileURL else { return nil }
-        let candidates = ["bin/python", "bin/python3"].map { folder.appendingPathComponent($0) }
-        return candidates.first { isFile($0) && FileManager.default.isExecutableFile(atPath: $0.path) }
-    }
-
-    public init(folder: URL) throws {
+    static func interpreter(in folder: URL) throws -> URL {
         let files = FileManager.default
         guard folder.isFileURL, files.isReadableFile(atPath: folder.path),
               (try? folder.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
@@ -38,19 +32,26 @@ public struct PythonEnvironment: Sendable {
         }
         let config = folder.appendingPathComponent("pyvenv.cfg")
         guard Self.isFile(config), files.isReadableFile(atPath: config.path) else { throw Problem.missingConfig }
-        guard let python = Self.interpreter(in: folder) else { throw Problem.missingPython }
+        for name in ["bin/python", "bin/python3"] {
+            let python = folder.appendingPathComponent(name)
+            if isFile(python), files.isExecutableFile(atPath: python.path) { return python }
+        }
+        throw Problem.missingPython
+    }
+
+    public init(folder: URL) throws {
         self.folder = folder
-        interpreter = python
+        interpreter = try Self.interpreter(in: folder)
         var found: [Package] = []
         for lib in try Self.contents(folder.appendingPathComponent("lib")) where lib.lastPathComponent.hasPrefix("python") {
             for entry in try Self.contents(lib.appendingPathComponent("site-packages")) {
-                let metadata: String
+                let metadata: URL
                 switch entry.pathExtension {
-                case "dist-info": metadata = "METADATA"
-                case "egg-info": metadata = "PKG-INFO"
+                case "dist-info": metadata = entry.appendingPathComponent("METADATA")
+                case "egg-info": metadata = Self.isFile(entry) ? entry : entry.appendingPathComponent("PKG-INFO")
                 default: continue
                 }
-                if let package = Self.read(entry.appendingPathComponent(metadata)) { found.append(package) }
+                if let package = Self.read(metadata) { found.append(package) }
             }
         }
         packages = found.sorted { $0.name.caseInsensitiveCompare($1.name) == .orderedAscending }

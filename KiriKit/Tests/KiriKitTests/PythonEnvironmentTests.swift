@@ -35,6 +35,7 @@ import Testing
         let site = "lib/python3.13/site-packages"
         try write("\(site)/zeta.dist-info/METADATA", "Metadata-Version: 2.4\r\nName: Zeta\r\nVersion: 1.2.0\r\n")
         try write("\(site)/old.egg-info/PKG-INFO", "version: 0.9rc1\nName:  alpha-tools  \n")
+        try write("\(site)/legacy.egg-info", "Name: legacy\nVersion: 1.0\n")
         try write("\(site)/broken.dist-info/METADATA", "Name: broken\n\nVersion: in the description")
         try write("\(site)/empty.dist-info/METADATA", "Name:  \nVersion: 42\n")
         try write("\(site)/missing.egg-info/README")
@@ -43,6 +44,7 @@ import Testing
         #expect(environment.interpreter == python)
         #expect(environment.packages == [.init(name: "alpha-tools", version: "0.9rc1"),
                                          .init(name: "beta", version: "2+local"),
+                                         .init(name: "legacy", version: "1.0"),
                                          .init(name: "Zeta", version: "1.2.0")])
     }
 

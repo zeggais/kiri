@@ -33,7 +33,9 @@ final class PythonProject {
         project.stop()
         let replacement = PythonProject(root: root, executable: project.executable)
         active[root.path] = replacement
-        for editor in editors { connect(editor) }
+        // A moved tab or a new nested project marker can change root discovery.
+        // Restart the members of the project the user chose in the sheet.
+        for editor in editors { connect(editor, restarting: root) }
         if replacement.members.isEmpty { active[root.path] = nil }
     }
 
@@ -66,16 +68,17 @@ final class PythonProject {
         return parent
     }
 
-    static func connect(_ editor: EditorController, start executable: URL? = nil) {
+    static func connect(_ editor: EditorController, start executable: URL? = nil, restarting previousRoot: URL? = nil) {
         guard executable != nil || !active.isEmpty,
               editor.model.python == nil || editor.model.python?.problem != nil,
-              editor.model.language == .python, let doc = editor.document, doc.holdsText, doc.remote == nil,
+              editor.model.palette.committedLanguage == .python, let doc = editor.document, doc.holdsText, doc.remote == nil,
               let url = doc.fileURL, url.isFileURL else { return }
         let file = url.resolvingSymlinksInPath()
         if executable == nil, !active.values.contains(where: { file.pathComponents.starts(with: $0.root.pathComponents) }) {
             return
         }
-        let root = root(for: file, in: editor.tab?.window)
+        let root = previousRoot ?? root(for: file, in: editor.tab?.window)
+        guard file.pathComponents.starts(with: root.pathComponents) else { return }
         let project: PythonProject
         if let existing = active[root.path] {
             project = existing
@@ -121,9 +124,10 @@ final class PythonProject {
     private var version = 1
     private var pending: Task<Void, Never>?
     private var request = 2
-    private var caret: Int?
+    private var selection: NSRange?
     private(set) var ready = false
     private(set) var canComplete = false
+    private(set) var canDefine = false
     private(set) var problem: String?
     private(set) var issues: [PythonLanguageServer.Diagnostic] = [] {
         didSet { editor?.textView?.setPythonDiagnostics(issues) }
@@ -180,6 +184,7 @@ final class PythonProject {
         project = nil
         ready = false
         canComplete = false
+        canDefine = false
         issues = []
         editor = nil
     }
@@ -189,7 +194,7 @@ final class PythonProject {
         version += 1
         request += 1
         if !issues.isEmpty { issues = [] }
-        caret = nil
+        selection = nil
         pending?.cancel()
         pending = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
@@ -216,25 +221,26 @@ final class PythonProject {
         let position = view.selectedRange().location
         let index = editor.currentLineIndex
         let line = index.line(at: position)
-        caret = position
+        selection = view.selectedRange()
         request += 1
         server.complete(file: file, id: request, line: line, character: position - index.starts[line])
     }
 
     func definition(at position: Int) {
         project?.flush()
-        guard ready, let editor, let view = editor.textView, !view.hasMarkedText() else { return }
+        guard canDefine, let editor, let view = editor.textView, !view.hasMarkedText() else { return }
         let index = editor.currentLineIndex
         guard (0..<index.length).contains(position) else { return }
         let line = index.line(at: position)
         request += 1
-        caret = view.selectedRange().location
+        selection = view.selectedRange()
         server.definition(file: file, id: request, line: line, character: position - index.starts[line])
     }
 
     private func showDefinition(_ target: PythonLanguageServer.Location?, in editor: EditorController) {
         guard let view = editor.textView, let window = view.window, window.firstResponder === view,
-              view.selectedRange().location == caret, NSApp.keyWindow == nil || window.isKeyWindow else { return }
+              view.selectedRange() == selection, view.carets.several == nil, !view.hasMarkedText(),
+              NSApp.keyWindow == nil || window.isKeyWindow else { return }
         guard let target else { NSSound.beep(); return }
         if target.file.resolvingSymlinksInPath().path == file.path {
             editor.goTo(line: target.line, column: target.column)
@@ -255,9 +261,10 @@ final class PythonProject {
     private func receive(_ event: PythonLanguageServer.Event) {
         guard let editor, editor.document?.fileURL == documentURL, editor.model.python === self else { return }
         switch event {
-        case .ready(let completion):
+        case .ready(let completion, let definition):
             ready = true
             canComplete = completion
+            canDefine = definition
         case .failed(let reason):
             stop()
             problem = reason
@@ -268,7 +275,7 @@ final class PythonProject {
         case .completions(let id, let words):
             guard id == request, let view = editor.textView, view.window?.isKeyWindow == true,
                   view.window?.firstResponder === view,
-                  view.selectedRange().location == caret, view.selectedRange().length == 0,
+                  view.selectedRange() == selection,
                   !view.carets.isOn, !view.hasMarkedText() else { return }
             view.showPythonCompletions(words)
         }
@@ -286,8 +293,12 @@ extension EditorController {
     }
 
     func joinPythonProject() {
-        guard !model.palette.isOpen || document?.detectedLanguage == .python else { return }
         PythonProject.connect(self)
+    }
+
+    func languageCommitted() {
+        if model.language == .python { joinPythonProject() }
+        else { model.python = nil }
     }
 
     /// On a rename or preview replacement the old document may be the

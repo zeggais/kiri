@@ -169,8 +169,33 @@ extension SelfTest {
             report(linkedIssue && joined.server === restarted.server, "a symlink and an existing project tab share diagnostics support")
             report(unrelated.model.python == nil, "a matching path prefix outside the project stays disconnected")
             if let venv = environment["KIRI_TEST_PYTHON_VENV"], venv.hasPrefix("/") {
+                guard let nested = await openPython(values), let original = nested.model.python else {
+                    report(false, "the nested file joins the active project")
+                    return
+                }
+                // A new marker must not change the workspace of an already connected file on restart.
+                try Data().write(to: values.deletingLastPathComponent().appendingPathComponent("pyproject.toml"))
+                _ = await openPython(linkedFile)
                 await pythonEnvironment(URL(fileURLWithPath: venv, isDirectory: true), tab: linked, sibling: sibling, outside: unrelated)
+                let current = nested.model.python
+                report(current != nil && current?.server === sibling.model.python?.server && current !== original,
+                       "environment changes keep existing members in the same project")
             }
+            guard let active = sibling.model.python else { report(false, "the sibling is connected"); return }
+            let palette = linked.model.palette
+            palette.chooseLanguage()
+            palette.text = "plain text"
+            palette.commit()
+            report(linked.model.python == nil && active.ready, "switching away from Python disconnects only this tab")
+            palette.chooseLanguage()
+            palette.text = "python"
+            palette.move(by: -1)
+            let preview = await pythonWait { linked.model.language == .python }
+            linked.controller.joinPythonProject()
+            report(preview && linked.model.python == nil, "previewing Python keeps the tab disconnected")
+            palette.commit()
+            let rejoined = await pythonWait { linked.model.python?.ready == true }
+            report(rejoined && linked.model.python?.server === active.server, "switching back to Python rejoins the active project")
             sibling.model.python?.stopProject()
             report(sibling.model.python == nil && linked.model.python == nil, "Stop Project Server disconnects all project tabs")
         } catch { report(false, error.localizedDescription) }
