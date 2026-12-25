@@ -363,6 +363,7 @@ The effects are Core Animation layers above or below the text. They never change
 |---|---|
 | `EditorEffects` | The gliding caret, the current line, the matching bracket |
 | `EditorMarks` | Find matches, only in the visible area |
+| `PythonUnderlines` | Visible diagnostic ranges from the Python server |
 | `CaretLayers` | The extra carets and selections of multi-line editing |
 
 ### Multi-line editing
@@ -408,9 +409,9 @@ sequenceDiagram
 
 ### Python language servers
 
-The status bar starts one `EditorPython` session per local Python document on request. The workspace root is the open folder if it contains the file. Otherwise it is the parent folder. `PythonLanguageServer` runs the executable through `ProcessChannel`. It negotiates full or incremental synchronization. For incremental servers a change replaces the entire previous range.
+The status bar starts one `EditorPython` session per local Python document on request. The workspace root is the open folder if it contains the file. Otherwise it is the parent folder. `PythonLanguageServer` runs the executable through `ProcessChannel`. It passes the root in both `rootUri` and `workspaceFolders`. It sends empty client settings after initialization so Basedpyright starts analysis. It negotiates full or incremental synchronization. For incremental servers a change replaces the entire previous range.
 
-The editor sends a snapshot after a typing pause and flushes pending edits before a save notification or completion request. It discards diagnostics for another file or an older version. Unversioned diagnostics refer to the latest snapshot sent. `KiriTextView` offers plain completion names through AppKit if the caret and text still match. A path change, a replacement document or a change away from Python ends the session.
+The editor sends a snapshot after a typing pause and flushes pending edits before a save notification or completion request. It discards diagnostics for another file or an older version. Unversioned diagnostics refer to the latest snapshot sent. `KiriTextView` offers plain completion names through AppKit if the caret and text still match. Control-click requests `textDocument/definition` at the clicked UTF-16 position. The editor ignores superseded requests. It uses Go to Line in the current document or `SidebarOpen` for another local file. A path change, a replacement document or a change away from Python ends the session.
 
 ### Find
 
@@ -836,7 +837,7 @@ These values are in the code. Search for the name before you change one, and cor
 | LSP menu | First 100 diagnostics, 250 characters each | `EditorStatusBar` |
 | Time limit for one parse | 2 s | `SyntaxEngine` |
 | Find on the main thread | 300,000 UTF-16 units | `FindController` |
-| Marked matches in the visible area | 3,000 | `EditorMarks` |
+| Find matches and Python underline segments in the visible area | 3,000 each | `EditorMarks`, `PythonUnderlines` |
 | Text that Kiri reads to find the indentation | 65,536 UTF-16 units or 200 indented lines | `IndentStyle` |
 | Indentation again after typing stops | 0.3 s | `EditorController` |
 | Largest `.editorconfig` / longest pattern in it | 128 KB / 1,024 characters | `EditorConfig` |

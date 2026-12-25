@@ -25,10 +25,25 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         let deliver = lock.withLock { handler }
         try deliver?(.data(LSPFraming.encode(message)))
     }
+
+    static func decode(_ frame: Data?) throws -> JSON {
+        var reader = LSPFraming()
+        let data = try #require(frame)
+        let message = try #require(try reader.append(data).first)
+        #expect(message["jsonrpc"] as? String == "2.0")
+        return message
+    }
 }
 
 @Suite struct PythonLanguageServerTests {
     private let file = URL(fileURLWithPath: "/tmp/é sample.py")
+
+    @Test func launchArguments() {
+        #expect(PythonLanguageServer.arguments(for: "ty") == ["server"])
+        #expect(PythonLanguageServer.arguments(for: "pyright-langserver") == ["--stdio"])
+        #expect(PythonLanguageServer.arguments(for: "basedpyright-langserver") == ["--stdio"])
+        #expect(PythonLanguageServer.arguments(for: "pylsp").isEmpty)
+    }
 
     @Test(.timeLimit(.minutes(1)), arguments: [1, 2])
     func conversation(sync: Int) async throws {
@@ -38,28 +53,36 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         var replies = events.stream.makeAsyncIterator()
         var requests = channel.requests.stream.makeAsyncIterator()
         func next(_ method: String) async throws -> JSON {
-            let frame = await requests.next()
-            var reader = LSPFraming()
-            let data = try #require(frame)
-            let message = try #require(try reader.append(data).first)
-            #expect(message["jsonrpc"] as? String == "2.0")
+            let message = try PythonChannel.decode(await requests.next())
             #expect(message["method"] as? String == method)
             return message["params"] as? JSON ?? [:]
         }
 
-        server.start(text: "", root: file.deletingLastPathComponent()) { events.continuation.yield($0) }
-        _ = try await next("initialize")
+        let root = file.deletingLastPathComponent()
+        server.start(text: "", root: root) { events.continuation.yield($0) }
+        let initialize = try await next("initialize")
+        let folders = [["name": root.lastPathComponent, "uri": root.absoluteString]]
+        #expect(initialize["workspaceFolders"] as? [[String: String]] == folders)
+        let capabilities = initialize["capabilities"] as? JSON
+        #expect((capabilities?["workspace"] as? JSON)?["workspaceFolders"] as? Bool == true)
         // The user edits before the server is ready.
         server.change(text: "x\n# 🍯", version: 2)
         let options: JSON = ["change": sync, "save": ["includeText": true]]
         try channel.reply(["id": 1, "result": ["capabilities": ["textDocumentSync": options, "completionProvider": [:] as JSON]]])
         _ = try await next("initialized")
+        let config = try await next("workspace/didChangeConfiguration")
+        #expect((config["settings"] as? JSON)?.isEmpty == true)
         let open = try await next("textDocument/didOpen")["textDocument"] as? JSON
         #expect(open?["uri"] as? String == file.absoluteString)
         #expect(open?["languageId"] as? String == "python")
         #expect(open?["text"] as? String == "x\n# 🍯")
         #expect(open?["version"] as? Int == 2)
         guard case .ready(true) = await replies.next() else { Issue.record("Missing ready event"); return }
+
+        try channel.reply(["id": "folders", "method": "workspace/workspaceFolders"])
+        let workspace = try PythonChannel.decode(await requests.next())
+        #expect(workspace["id"] as? String == "folders")
+        #expect(workspace["result"] as? [[String: String]] == folders)
 
         server.change(text: "print(missing)", version: 3)
         let changed = try await next("textDocument/didChange")
@@ -76,15 +99,19 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         #expect(saved["text"] as? String == "print(missing)")
 
         func publish(_ url: URL, version: Int, message: String) throws {
-            let item: JSON = ["message": message, "severity": 1, "range": ["start": ["line": 0, "character": 6]]]
-            let params: JSON = ["uri": url.absoluteString, "version": version, "diagnostics": [item]]
+            func item(end: Int) -> JSON {
+                ["message": message, "severity": 1, "range": ["start": ["line": 0, "character": 6],
+                                                              "end": ["line": 0, "character": end]]]
+            }
+            let params: JSON = ["uri": url.absoluteString, "version": version,
+                                "diagnostics": [item(end: -1), item(end: 5), item(end: Int.max), item(end: 13)]]
             try channel.reply(["method": "textDocument/publishDiagnostics", "params": params])
         }
         try publish(file, version: 2, message: "old")
         try publish(file.appendingPathExtension("other"), version: 3, message: "other file")
         try publish(file, version: 3, message: "undefined")
         guard case .diagnostics(3, let items) = await replies.next() else { Issue.record("Missing issues"); return }
-        #expect(items == [.init(line: 1, column: 7, message: "undefined", severity: "Error")])
+        #expect(items == [.init(line: 1, column: 7, endLine: 1, endColumn: 14, message: "undefined", severity: "Error")])
 
         server.complete(id: 3, line: 0, character: 9)
         let request = try await next("textDocument/completion")
@@ -98,6 +125,75 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         _ = try await next("shutdown")
         try channel.reply(["id": 2, "result": NSNull()])
         _ = try await next("exit")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func definitions() async throws {
+        let channel = PythonChannel()
+        let server = PythonLanguageServer(file: file, channel: channel)
+        let events = AsyncStream<PythonLanguageServer.Event>.makeStream()
+        var replies = events.stream.makeAsyncIterator()
+        var requests = channel.requests.stream.makeAsyncIterator()
+        server.start(text: "print('🍯', name)", root: file.deletingLastPathComponent()) { events.continuation.yield($0) }
+        _ = await requests.next()
+        try channel.reply(["id": 1, "result": ["capabilities": ["textDocumentSync": 1]]])
+        _ = await requests.next() // initialized
+        _ = await requests.next() // didChangeConfiguration
+        _ = await requests.next() // didOpen
+        _ = await replies.next()
+        defer { channel.close() }
+
+        func ask(_ id: Int) async throws {
+            server.definition(id: id, line: 0, character: 12)
+            let message = try PythonChannel.decode(await requests.next())
+            #expect(message["method"] as? String == "textDocument/definition")
+            #expect(message["id"] as? Int == id)
+            let params = message["params"] as? JSON
+            #expect(params?["position"] as? [String: Int] == ["line": 0, "character": 12])
+            #expect((params?["textDocument"] as? JSON)?["uri"] as? String == file.absoluteString)
+        }
+        func check(_ id: Int, _ expected: PythonLanguageServer.Location?) async {
+            guard case .definition(let actual, let location) = await replies.next() else {
+                Issue.record("Missing definition response")
+                return
+            }
+            #expect(actual == id)
+            #expect(location == expected)
+        }
+
+        let other = file.deletingLastPathComponent().appendingPathComponent("source file.py")
+        let range = ["start": ["line": 4, "character": 1], "end": ["line": 4, "character": 5]]
+        let location: JSON = ["uri": other.absoluteString, "range": range]
+        let link: JSON = ["targetUri": file.absoluteString, "targetSelectionRange": range,
+                          "targetRange": ["start": ["line": 0, "character": 0], "end": range["end"]!]]
+        try await ask(3)
+        try channel.reply(["id": 3, "result": location])
+        await check(3, .init(file: other, line: 5, column: 2))
+        try await ask(4)
+        try channel.reply(["id": 4, "result": [link]])
+        await check(4, .init(file: file, line: 5, column: 2))
+
+        // An edit and then a new click each invalidate a pending lookup.
+        try await ask(5)
+        server.change(text: "print('🍯', renamed)", version: 2)
+        _ = await requests.next()
+        try channel.reply(["id": 5, "result": location])
+        try await ask(6)
+        try await ask(7)
+        try channel.reply(["id": 6, "result": link])
+        try channel.reply(["id": 7, "result": [location]])
+        await check(7, .init(file: other, line: 5, column: 2))
+
+        try await ask(8)
+        try channel.reply(["id": 8, "result": NSNull()])
+        await check(8, nil)
+        try await ask(9)
+        try channel.reply(["id": 9, "error": ["message": "Unsupported"]])
+        await check(9, nil)
+        try await ask(10)
+        let invalid = ["https://example.org/a.py", "file://host/a.py", "file:relative.py"]
+        try channel.reply(["id": 10, "result": invalid.map { ["uri": $0, "range": range] as JSON }])
+        await check(10, nil)
     }
 
     @Test(.timeLimit(.minutes(1)))

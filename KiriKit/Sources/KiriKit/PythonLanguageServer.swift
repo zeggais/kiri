@@ -7,14 +7,25 @@ public final class PythonLanguageServer: @unchecked Sendable {
         /// One-based, in UTF-16 units, for the editor's Go to Line.
         public let line: Int
         public let column: Int
+        /// The first position after the marked text, also one-based.
+        public let endLine: Int
+        public let endColumn: Int
         public let message: String
         public let severity: String
+    }
+
+    public struct Location: Sendable, Equatable {
+        public let file: URL
+        /// One-based, in UTF-16 units.
+        public let line: Int
+        public let column: Int
     }
 
     public enum Event: Sendable {
         case ready(completion: Bool)
         case diagnostics(version: Int, [Diagnostic])
         case completions(id: Int, [String])
+        case definition(id: Int, Location?)
         case failed(String)
     }
 
@@ -31,7 +42,9 @@ public final class PythonLanguageServer: @unchecked Sendable {
     private var incremental = false
     private var end: JSON = [:]
     private var saveIncludesText: Bool?
-    private var completionID: Int?
+    private var folders: [[String: String]] = []
+    private enum Lookup: String { case completion, definition }
+    private var lookup: (id: Int, kind: Lookup)?
 
     public init(file: URL, channel: any ByteChannel) {
         self.file = file.standardizedFileURL
@@ -45,9 +58,15 @@ public final class PythonLanguageServer: @unchecked Sendable {
         let paths = [executable.deletingLastPathComponent().path, "/opt/homebrew/bin", "/usr/local/bin",
                      NSHomeDirectory() + "/.local/bin", env["PATH"] ?? "/usr/bin:/bin"]
         env["PATH"] = paths.joined(separator: ":")
-        let name = executable.lastPathComponent
-        let stdio = ["pyright-langserver", "basedpyright-langserver", "langserver.index.js"].contains(name)
-        return ProcessChannel(executable: executable, arguments: stdio ? ["--stdio"] : [], environment: env)
+        return ProcessChannel(executable: executable, arguments: arguments(for: executable.lastPathComponent), environment: env)
+    }
+
+    static func arguments(for name: String) -> [String] {
+        switch name {
+        case "ty": ["server"]
+        case "pyright-langserver", "basedpyright-langserver", "langserver.index.js": ["--stdio"]
+        default: []
+        }
     }
 
     public func start(text: String, root: URL, report: @escaping @Sendable (Event) -> Void) {
@@ -55,14 +74,17 @@ public final class PythonLanguageServer: @unchecked Sendable {
             self.report = report
             self.text = text
             channel.start { [self] event in queue.async { self.receive(event) } }
+            // ty uses the process's working directory if only rootUri is set.
+            folders = [["name": root.lastPathComponent, "uri": root.absoluteString]]
             let capabilities: JSON = [
-                "textDocument": ["completion": [:], "publishDiagnostics": ["versionSupport": true],
-                                 "synchronization": ["didSave": true]],
+                "workspace": ["workspaceFolders": true],
+                "textDocument": ["completion": [:], "definition": ["linkSupport": true],
+                                 "publishDiagnostics": ["versionSupport": true], "synchronization": ["didSave": true]],
                 "general": ["positionEncodings": ["utf-16"]]
             ]
             send(["id": 1, "method": "initialize", "params": [
                 "processId": ProcessInfo.processInfo.processIdentifier,
-                "rootUri": root.absoluteString, "capabilities": capabilities
+                "rootUri": root.absoluteString, "workspaceFolders": folders, "capabilities": capabilities
             ] as JSON])
             queue.asyncAfter(deadline: .now() + 15) { [weak self] in
                 if self?.state == .starting { self?.fail("The server did not initialize within 15 seconds.") }
@@ -75,7 +97,7 @@ public final class PythonLanguageServer: @unchecked Sendable {
             guard version > self.version else { return }
             self.text = text
             self.version = version
-            completionID = nil
+            lookup = nil
             guard state == .running else { return }
             var change: JSON = ["text": text]
             if incremental {
@@ -103,12 +125,21 @@ public final class PythonLanguageServer: @unchecked Sendable {
         }
     }
 
-    /// Request IDs 1 and 2 belong to initialize and shutdown.
     public func complete(id: Int, line: Int, character: Int) {
+        request(.completion, id: id, line: line, character: character)
+    }
+
+    public func definition(id: Int, line: Int, character: Int) {
+        request(.definition, id: id, line: line, character: character)
+    }
+
+    /// Only the last lookup in the current text can move the caret.
+    /// Request IDs 1 and 2 belong to initialize and shutdown.
+    private func request(_ kind: Lookup, id: Int, line: Int, character: Int) {
         queue.async { [self] in
             guard state == .running else { return }
-            completionID = id
-            send(["id": id, "method": "textDocument/completion", "params": [
+            lookup = (id, kind)
+            send(["id": id, "method": "textDocument/\(kind.rawValue)", "params": [
                 "textDocument": ["uri": file.absoluteString],
                 "position": ["line": line, "character": character]
             ] as JSON])
@@ -163,8 +194,11 @@ public final class PythonLanguageServer: @unchecked Sendable {
     private func handle(_ message: JSON) {
         if let method = message["method"] as? String {
             if let id = message["id"] {
-                // No server-initiated operations (in particular, workspace edits).
-                send(["id": id, "error": ["code": -32601, "message": "Method not supported"] as JSON])
+                if method == "workspace/workspaceFolders" {
+                    send(["id": id, "result": folders])
+                } else {
+                    send(["id": id, "error": ["code": -32601, "message": "Method not supported"] as JSON])
+                }
             } else if method == "textDocument/publishDiagnostics", state == .running,
                       let params = message["params"] as? JSON {
                 diagnostics(params)
@@ -183,8 +217,13 @@ public final class PythonLanguageServer: @unchecked Sendable {
             state = .ended
             send(["method": "exit"])
             channel.closeInput()
-        } else if id == completionID, state == .running {
-            completionID = nil
+        } else if let lookup, id == lookup.id, state == .running {
+            self.lookup = nil
+            if lookup.kind == .definition {
+                let targets = result.map { [$0] } ?? message["result"] as? [JSON] ?? []
+                report?(.definition(id: id, targets.lazy.compactMap(Self.location).first))
+                return
+            }
             let items = result?["items"] as? [JSON] ?? message["result"] as? [JSON] ?? []
             // AppKit inserts one word. Never apply snippets or extra workspace edits.
             let words = items.compactMap { item -> String? in
@@ -210,23 +249,46 @@ public final class PythonLanguageServer: @unchecked Sendable {
         if options?["save"] as? Bool == true { saveIncludesText = false }
         state = .running
         notify("initialized", [:])
+        // Basedpyright waits for client settings when workspace folders are enabled.
+        notify("workspace/didChangeConfiguration", ["settings": [:] as JSON])
         notify("textDocument/didOpen", ["textDocument": ["uri": file.absoluteString, "languageId": "python",
                                                          "version": version, "text": text] as JSON])
         report?(.ready(completion: capabilities["completionProvider"] is JSON))
     }
 
+    private static func localFile(_ value: Any?) -> URL? {
+        guard let uri = value as? String, let url = URL(string: uri), url.isFileURL,
+              (url.host ?? "").isEmpty || url.host == "localhost", url.user == nil, url.port == nil,
+              url.path.hasPrefix("/"), !url.path.contains("\0") else { return nil }
+        return url.standardizedFileURL
+    }
+
+    private static func position(_ value: Any?) -> (line: Int, column: Int)? {
+        guard let position = value as? JSON,
+              let line = position["line"] as? Int, let column = position["character"] as? Int,
+              Int32(exactly: line) != nil, Int32(exactly: column) != nil, line >= 0, column >= 0 else { return nil }
+        return (line + 1, column + 1)
+    }
+
+    private static func location(_ target: JSON) -> Location? {
+        // A LocationLink's selection points at the name inside the full definition.
+        guard let file = localFile(target["targetUri"] ?? target["uri"]),
+              let range = (target["targetSelectionRange"] ?? target["targetRange"] ?? target["range"]) as? JSON,
+              let start = position(range["start"]) else { return nil }
+        return Location(file: file, line: start.line, column: start.column)
+    }
+
     private func diagnostics(_ params: JSON) {
-        guard let uri = params["uri"] as? String, let url = URL(string: uri), url.isFileURL,
-              url.standardizedFileURL.path == file.path,
+        guard Self.localFile(params["uri"])?.path == file.path,
               (params["version"] as? Int ?? version) == version,
               let diagnostics = params["diagnostics"] as? [JSON] else { return }
         let items = diagnostics.compactMap { item -> Diagnostic? in
-            guard let start = (item["range"] as? JSON)?["start"] as? JSON,
-                  let line = start["line"] as? Int, let column = start["character"] as? Int,
-                  Int32(exactly: line) != nil, Int32(exactly: column) != nil, line >= 0, column >= 0,
+            guard let range = item["range"] as? JSON, let start = Self.position(range["start"]),
+                  let end = Self.position(range["end"]), start <= end,
                   let message = item["message"] as? String else { return nil }
             let severity = [1: "Error", 2: "Warning", 3: "Info", 4: "Hint"][item["severity"] as? Int ?? 0] ?? "Issue"
-            return Diagnostic(line: line + 1, column: column + 1, message: message, severity: severity)
+            return Diagnostic(line: start.line, column: start.column, endLine: end.line, endColumn: end.column,
+                              message: message, severity: severity)
         }
         report?(.diagnostics(version: version, items))
     }

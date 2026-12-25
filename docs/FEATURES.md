@@ -212,13 +212,17 @@ A level has at most 8 spaces. A new selection does not change the text that is t
 
 ## Python language servers
 
-1. Install a Python language server separately. For Pyright, run `npm install -g pyright` and use `command -v pyright-langserver` to find the executable.
-2. Open a local Python file. In the status bar, select **LSP ▸ Choose Server…**. Press ⇧⌘G to enter the full path.
-3. Choose a trusted executable and click **Start**. The server runs with your permissions. It receives the folder, the file path and the text, including unsaved edits. It can read project files.
-4. Open **LSP** to see diagnostics. Select one to go to its line and column. The count includes all diagnostics. The menu shows the first 100.
-5. To complete a name, type its first letters and select **LSP ▸ Complete Word**. This option requires a server that offers completions. Kiri uses plain names and leaves imports and other files alone.
+Install a Python language server separately. Choose a server you trust. It runs with your permissions and can read project files. Kiri sends it the folder, the file path and the text, including unsaved edits.
 
-Kiri starts `pyright-langserver` and `basedpyright-langserver` with `--stdio`. Other executables, such as `pylsp`, must communicate on standard input and output without arguments. Kiri uses UTF-16 positions and diagnostics that the server sends automatically.
+- **ty**. Run `uv tool install ty@latest`. Open a local Python file and select **LSP ▸ Start ty** in the status bar. Kiri looks in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, in that order. For another installation, use **Choose Server…** and select the `ty` executable. Kiri runs `ty server` directly.
+- **Pyright and Basedpyright**. Use **LSP ▸ Choose Server…**. Press ⇧⌘G to enter the full path of `pyright-langserver` or `basedpyright-langserver`. Click **Start**. Kiri supplies `--stdio`.
+- **Other servers**. Choose an executable that uses standard input and output without arguments, such as `pylsp`. Kiri uses UTF-16 positions and diagnostics that the server sends automatically.
+
+Kiri underlines errors with a solid line and other diagnostics with a dashed line. Open **LSP** to read the messages. Select one to go to its line and column. The count includes all diagnostics. The menu shows the first 100.
+
+**Control-click a name** to go to its definition. Kiri opens the first local definition the server returns. A right-click still opens the context menu. Control-Shift-click still adds or removes a caret.
+
+To complete a name, type its first letters and select **LSP ▸ Complete Word**. This option requires a server that offers completions. Kiri uses plain names and leaves imports and other files alone.
 
 **Stop Server** ends the session. Closing the file, changing its path or selecting another language also stops the server. Kiri remembers the executable. Start it separately for each file. If you see **LSP !**, open the menu for the error and choose a server again.
 

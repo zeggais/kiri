@@ -24,6 +24,17 @@ final class KiriTextView: NSTextView {
         marksIfLoaded = marks
         return marks
     }
+
+    private(set) var pythonUnderlines: PythonUnderlines?
+
+    func setPythonDiagnostics(_ issues: [PythonLanguageServer.Diagnostic]) {
+        pythonUnderlines?.remove()
+        pythonUnderlines = nil
+        guard !issues.isEmpty, let editor = delegate as? EditorController else { return }
+        pythonUnderlines = PythonUnderlines(textView: self, issues: issues, lines: editor.currentLineIndex)
+        pythonUnderlines?.setNeedsUpdate()
+    }
+
     /// The carets besides the selection, in multi-line editing.
     private(set) lazy var carets = EditorCarets(textView: self)
     /// How the editor animates now (`setAnimation`).
@@ -165,7 +176,21 @@ final class KiriTextView: NSTextView {
         event.type == .leftMouseDown && event.modifierFlags.intersection([.control, .shift, .option, .command]) == [.control, .shift]
     }
 
+    /// Keep the system context menu for right-click and for editors without a server.
+    private func isDefinitionClick(_ event: NSEvent) -> Bool {
+        event.type == .leftMouseDown &&
+            event.modifierFlags.intersection([.control, .shift, .option, .command]) == .control &&
+            model?.python?.ready == true
+    }
+
     override func mouseDown(with event: NSEvent) {
+        if isDefinitionClick(event), let window, let python = model?.python {
+            window.makeFirstResponder(self)
+            carets.collapse()
+            let point = window.convertPoint(toScreen: event.locationInWindow)
+            python.definition(at: characterIndex(for: point))
+            return
+        }
         if isCaretClick(event) {
             window?.makeFirstResponder(self)
             carets.toggle(at: characterIndexForInsertion(at: convert(event.locationInWindow, from: nil)))
@@ -176,7 +201,9 @@ final class KiriTextView: NSTextView {
         super.mouseDown(with: event)
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? { isCaretClick(event) ? nil : super.menu(for: event) }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        isCaretClick(event) || isDefinitionClick(event) ? nil : super.menu(for: event)
+    }
 
     #if DEBUG || KIRI_SELFTEST
     /// The self-test's window isn't key, and its clicks are to count.
@@ -321,6 +348,7 @@ final class KiriTextView: NSTextView {
         super.layout()
         caretsMayHaveMoved()
         marksIfLoaded?.setNeedsUpdate()
+        pythonUnderlines?.setNeedsUpdate()
     }
 
     override func drawBackground(in rect: NSRect) {
@@ -392,6 +420,7 @@ final class KiriTextView: NSTextView {
         effects?.updateColors()
         carets.updateColors()
         marksIfLoaded?.updateColors()
+        pythonUnderlines?.setNeedsUpdate()
         needsDisplay = true
     }
 
@@ -401,6 +430,7 @@ final class KiriTextView: NSTextView {
         effects?.updateColors()
         carets.updateColors()
         marksIfLoaded?.updateColors()
+        pythonUnderlines?.setNeedsUpdate()
         if let tlm = textLayoutManager { tlm.invalidateLayout(for: tlm.documentRange) }
         needsDisplay = true
     }

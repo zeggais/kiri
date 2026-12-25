@@ -409,6 +409,7 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         view.onScroll = { [weak self, weak view] in
             self?.highlighter?.visibleRangeChanged()
             view?.textView.marksIfLoaded?.setNeedsUpdate()
+            view?.textView.pythonUnderlines?.setNeedsUpdate()
             view?.textView.carets.update()
             // (The card was beside a line that has moved.)
             self?.blame?.hideCard()

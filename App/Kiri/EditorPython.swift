@@ -15,7 +15,14 @@ import SwiftUI
     private(set) var ready = false
     private(set) var canComplete = false
     private(set) var problem: String?
-    private(set) var issues: [PythonLanguageServer.Diagnostic] = []
+    private(set) var issues: [PythonLanguageServer.Diagnostic] = [] {
+        didSet { editor?.textView?.setPythonDiagnostics(issues) }
+    }
+
+    /// The common uv and Homebrew locations. Never search the open project.
+    static let installedTy: URL? = [NSHomeDirectory() + "/.local/bin/ty", "/opt/homebrew/bin/ty", "/usr/local/bin/ty"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+        .map { URL(fileURLWithPath: $0) }
 
     var label: String {
         if problem != nil { return "LSP !" }
@@ -62,7 +69,8 @@ import SwiftUI
     func edited() {
         guard problem == nil else { return }
         version += 1
-        issues = []
+        request += 1
+        if !issues.isEmpty { issues = [] }
         caret = nil
         pending?.cancel()
         pending = Task { [weak self] in
@@ -95,6 +103,37 @@ import SwiftUI
         server.complete(id: request, line: line, character: position - index.starts[line])
     }
 
+    func definition(at position: Int) {
+        flush()
+        guard ready, let editor, let view = editor.textView, !view.hasMarkedText() else { return }
+        let index = editor.currentLineIndex
+        guard (0..<index.length).contains(position) else { return }
+        let line = index.line(at: position)
+        request += 1
+        caret = view.selectedRange().location
+        server.definition(id: request, line: line, character: position - index.starts[line])
+    }
+
+    private func showDefinition(_ target: PythonLanguageServer.Location?, in editor: EditorController) {
+        guard let view = editor.textView, let window = view.window, window.firstResponder === view,
+              view.selectedRange().location == caret, NSApp.keyWindow == nil || window.isKeyWindow else { return }
+        guard let target else { NSSound.beep(); return }
+        if target.file.standardizedFileURL.path == file.standardizedFileURL.path {
+            editor.goTo(line: target.line, column: target.column)
+            return
+        }
+        guard (try? target.file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            NSSound.beep()
+            return
+        }
+        if editor.tab?.preview == true { PreviewTabs.keep(editor.tab) }
+        SidebarOpen.open(target.file, keep: true, from: window, keyboard: .editor) { shown in
+            guard let shown, let destination = FrontEditor.shared.editor(in: shown)?.controller,
+                  destination.document?.holdsText == true else { return }
+            destination.goTo(line: target.line, column: target.column)
+        }
+    }
+
     private func receive(_ event: PythonLanguageServer.Event) {
         guard let editor, editor.document?.fileURL == file, editor.model.python === self else { return }
         switch event {
@@ -106,6 +145,8 @@ import SwiftUI
             problem = reason
         case .diagnostics(let version, let diagnostics):
             if version == self.version { issues = diagnostics }
+        case .definition(let id, let target):
+            if id == request { showDefinition(target, in: editor) }
         case .completions(let id, let words):
             guard id == request, let view = editor.textView, view.window?.isKeyWindow == true,
                   view.window?.firstResponder === view,
@@ -164,7 +205,12 @@ extension EditorStatusBar {
                 }
                 Button("Stop Server") { model.python = nil }
             } else {
-                if let path = UserDefaults.standard.string(forKey: Prefs.pythonServerKey), path.hasPrefix("/") {
+                if let ty = EditorPython.installedTy {
+                    Button("Start ty") { model.controller?.startPython(ty) }
+                        .help(ty.path)
+                }
+                if let path = UserDefaults.standard.string(forKey: Prefs.pythonServerKey), path.hasPrefix("/"),
+                   path != EditorPython.installedTy?.path {
                     Button("Start \(path)") { model.controller?.startPython(URL(fileURLWithPath: path)) }
                 }
                 Button("Choose Server…") { model.controller?.choosePythonServer() }
