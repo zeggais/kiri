@@ -48,7 +48,7 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
     @Test(.timeLimit(.minutes(1)), arguments: [1, 2])
     func conversation(sync: Int) async throws {
         let channel = PythonChannel()
-        let server = PythonLanguageServer(file: file, channel: channel)
+        let server = PythonLanguageServer(root: file.deletingLastPathComponent(), channel: channel)
         let events = AsyncStream<PythonLanguageServer.Event>.makeStream()
         var replies = events.stream.makeAsyncIterator()
         var requests = channel.requests.stream.makeAsyncIterator()
@@ -59,14 +59,14 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         }
 
         let root = file.deletingLastPathComponent()
-        server.start(text: "", root: root) { events.continuation.yield($0) }
+        server.open(file: file, text: "") { events.continuation.yield($0) }
         let initialize = try await next("initialize")
         let folders = [["name": root.lastPathComponent, "uri": root.absoluteString]]
         #expect(initialize["workspaceFolders"] as? [[String: String]] == folders)
         let capabilities = initialize["capabilities"] as? JSON
         #expect((capabilities?["workspace"] as? JSON)?["workspaceFolders"] as? Bool == true)
         // The user edits before the server is ready.
-        server.change(text: "x\n# 🍯", version: 2)
+        server.change(file: file, text: "x\n# 🍯", version: 2)
         let options: JSON = ["change": sync, "save": ["includeText": true]]
         try channel.reply(["id": 1, "result": ["capabilities": ["textDocumentSync": options, "completionProvider": [:] as JSON]]])
         _ = try await next("initialized")
@@ -84,7 +84,7 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         #expect(workspace["id"] as? String == "folders")
         #expect(workspace["result"] as? [[String: String]] == folders)
 
-        server.change(text: "print(missing)", version: 3)
+        server.change(file: file, text: "print(missing)", version: 3)
         let changed = try await next("textDocument/didChange")
         let change = (changed["contentChanges"] as? [JSON])?.first
         #expect(change?["text"] as? String == "print(missing)")
@@ -94,7 +94,7 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         } else {
             #expect(range == nil)
         }
-        server.save()
+        server.save(file: file)
         let saved = try await next("textDocument/didSave")
         #expect(saved["text"] as? String == "print(missing)")
 
@@ -113,14 +113,14 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         guard case .diagnostics(3, let items) = await replies.next() else { Issue.record("Missing issues"); return }
         #expect(items == [.init(line: 1, column: 7, endLine: 1, endColumn: 14, message: "undefined", severity: "Error")])
 
-        server.complete(id: 3, line: 0, character: 9)
+        server.complete(file: file, id: 3, line: 0, character: 9)
         let request = try await next("textDocument/completion")
         #expect(request["position"] as? [String: Int] == ["line": 0, "character": 9])
         try channel.reply(["id": 3, "result": ["items": [["label": "missing"], ["label": "call()"]]]])
         guard case .completions(3, let words) = await replies.next() else { Issue.record("Missing words"); return }
         #expect(words == ["missing"])
 
-        server.stop()
+        server.close(file: file)
         _ = try await next("textDocument/didClose")
         _ = try await next("shutdown")
         try channel.reply(["id": 2, "result": NSNull()])
@@ -130,11 +130,11 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
     @Test(.timeLimit(.minutes(1)))
     func definitions() async throws {
         let channel = PythonChannel()
-        let server = PythonLanguageServer(file: file, channel: channel)
+        let server = PythonLanguageServer(root: file.deletingLastPathComponent(), channel: channel)
         let events = AsyncStream<PythonLanguageServer.Event>.makeStream()
         var replies = events.stream.makeAsyncIterator()
         var requests = channel.requests.stream.makeAsyncIterator()
-        server.start(text: "print('🍯', name)", root: file.deletingLastPathComponent()) { events.continuation.yield($0) }
+        server.open(file: file, text: "print('🍯', name)") { events.continuation.yield($0) }
         _ = await requests.next()
         try channel.reply(["id": 1, "result": ["capabilities": ["textDocumentSync": 1]]])
         _ = await requests.next() // initialized
@@ -144,7 +144,7 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
         defer { channel.close() }
 
         func ask(_ id: Int) async throws {
-            server.definition(id: id, line: 0, character: 12)
+            server.definition(file: file, id: id, line: 0, character: 12)
             let message = try PythonChannel.decode(await requests.next())
             #expect(message["method"] as? String == "textDocument/definition")
             #expect(message["id"] as? Int == id)
@@ -175,7 +175,7 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
 
         // An edit and then a new click each invalidate a pending lookup.
         try await ask(5)
-        server.change(text: "print('🍯', renamed)", version: 2)
+        server.change(file: file, text: "print('🍯', renamed)", version: 2)
         _ = await requests.next()
         try channel.reply(["id": 5, "result": location])
         try await ask(6)
@@ -197,17 +197,132 @@ private final class PythonChannel: ByteChannel, @unchecked Sendable {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func sharedWorkspace() async throws {
+        let channel = PythonChannel()
+        let root = file.deletingLastPathComponent()
+        let second = root.appendingPathComponent("two.py")
+        let third = root.appendingPathComponent("three.py")
+        let server = PythonLanguageServer(root: root, channel: channel)
+        let events = AsyncStream<(URL, PythonLanguageServer.Event)>.makeStream()
+        var replies = events.stream.makeAsyncIterator()
+        var requests = channel.requests.stream.makeAsyncIterator()
+        func open(_ url: URL) {
+            server.open(file: url, text: url.lastPathComponent) { events.continuation.yield((url, $0)) }
+        }
+        func next(_ method: String) async throws -> JSON {
+            let message = try PythonChannel.decode(await requests.next())
+            #expect(message["method"] as? String == method)
+            return message
+        }
+        func document(_ method: String) async throws -> JSON {
+            let params = try await next("textDocument/" + method)["params"] as? JSON
+            return try #require(params?["textDocument"] as? JSON)
+        }
+        func lookupID(_ method: String) async throws -> Int {
+            let request = try await next("textDocument/" + method)
+            return try #require(request["id"] as? Int)
+        }
+        func publish(_ url: URL, version: Int) throws {
+            let params: JSON = ["uri": url.absoluteString, "version": version, "diagnostics": []]
+            try channel.reply(["method": "textDocument/publishDiagnostics", "params": params])
+        }
+
+        open(file)
+        open(second)
+        open(third)
+        server.close(file: third)
+        _ = try await next("initialize")
+        try channel.reply(["id": 1, "result": ["capabilities": ["textDocumentSync": 2, "completionProvider": [:]] as JSON]])
+        _ = try await next("initialized")
+        _ = try await next("workspace/didChangeConfiguration")
+        var opened = Set<String>()
+        for _ in 0..<2 {
+            let info = try await document("didOpen")
+            guard case .some((let url, .ready(true))) = await replies.next() else {
+                Issue.record("Missing ready event")
+                return
+            }
+            #expect(info["uri"] as? String == url.absoluteString)
+            opened.insert(url.absoluteString)
+        }
+        #expect(opened == [file.absoluteString, second.absoluteString])
+        open(third)
+        let late = try await document("didOpen")
+        #expect(late["uri"] as? String == third.absoluteString)
+        guard case .some((third, .ready(true))) = await replies.next() else { Issue.record("Third file not ready"); return }
+
+        // All three editors reuse the same local ID. Replies arrive out of order.
+        server.definition(file: file, id: 3, line: 0, character: 0)
+        server.complete(file: second, id: 3, line: 0, character: 0)
+        server.complete(file: third, id: 3, line: 0, character: 0)
+        let firstID = try await lookupID("definition")
+        let secondID = try await lookupID("completion")
+        let thirdID = try await lookupID("completion")
+        #expect(Set([firstID, secondID, thirdID]).count == 3)
+        server.change(file: third, text: "edited", version: 2)
+        let changed = try await document("didChange")
+        #expect(changed["uri"] as? String == third.absoluteString)
+        try channel.reply(["id": thirdID, "result": [["label": "obsolete"]]])
+        try channel.reply(["id": secondID, "result": [["label": "word"]]])
+        try channel.reply(["id": firstID, "result": NSNull()])
+        guard case .some((second, .completions(3, ["word"]))) = await replies.next(),
+              case .some((file, .definition(3, nil))) = await replies.next() else {
+            Issue.record("Lookups crossed documents")
+            return
+        }
+        try publish(third, version: 1)
+        try publish(second, version: 1)
+        try publish(third, version: 2)
+        guard case .some((second, .diagnostics(1, _))) = await replies.next(),
+              case .some((third, .diagnostics(2, _))) = await replies.next() else {
+            Issue.record("Diagnostics crossed documents")
+            return
+        }
+
+        // Reopening the file must not accept outstanding diagnostics or requests.
+        server.complete(file: third, id: 4, line: 0, character: 0)
+        let oldID = try await lookupID("completion")
+        server.close(file: third)
+        _ = try await document("didClose")
+        open(third)
+        let reopened = try await document("didOpen")
+        #expect(reopened["version"] as? Int == 3)
+        _ = await replies.next()
+        try channel.reply(["id": oldID, "result": [["label": "stale"]]])
+        try publish(third, version: 2)
+        try publish(third, version: 3)
+        guard case .some((third, .diagnostics(1, _))) = await replies.next() else {
+            Issue.record("Stale reply after reopen")
+            return
+        }
+        for url in [second, file, third] {
+            server.close(file: url)
+            let closed = try await document("didClose")
+            #expect(closed["uri"] as? String == url.absoluteString)
+        }
+        _ = try await next("shutdown")
+        try channel.reply(["id": 2, "result": NSNull()])
+        _ = try await next("exit")
+        #expect(await requests.next() == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func initializationError() async throws {
         let channel = PythonChannel()
-        let server = PythonLanguageServer(file: file, channel: channel)
+        let server = PythonLanguageServer(root: file.deletingLastPathComponent(), channel: channel)
         let events = AsyncStream<PythonLanguageServer.Event>.makeStream()
         var replies = events.stream.makeAsyncIterator()
         var requests = channel.requests.stream.makeAsyncIterator()
-        server.start(text: "", root: file.deletingLastPathComponent()) { events.continuation.yield($0) }
+        let others = AsyncStream<PythonLanguageServer.Event>.makeStream()
+        var otherReplies = others.stream.makeAsyncIterator()
+        server.open(file: file, text: "") { events.continuation.yield($0) }
+        server.open(file: file.appendingPathExtension("other"), text: "") { others.continuation.yield($0) }
         _ = await requests.next()
         try channel.reply(["id": 1, "error": ["message": "Unavailable"]])
         guard case .failed(let reason) = await replies.next() else { Issue.record("Missing error"); return }
         #expect(reason == "Unavailable")
+        guard case .failed(let otherReason) = await otherReplies.next() else { Issue.record("Missing second error"); return }
+        #expect(otherReason == reason)
         #expect(await requests.next() == nil)
     }
 }

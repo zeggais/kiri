@@ -62,7 +62,7 @@ cd KiriKit && swift test
 | Filters that a repository names | `GitFiltersTests` |
 | Status bar texts | `StatusTextTests` |
 | LSP message lengths, fragments and invalid input | `LSPFramingTests` |
-| Python server arguments, workspace folders, synchronization, diagnostic ranges, completions, definitions and shutdown | `PythonLanguageServerTests` |
+| Python server arguments, shared workspaces, document versions, diagnostic routing, concurrent lookups, reopening files and shutdown | `PythonLanguageServerTests` |
 | Indentation: reading it from a text, and the order of its sources | `IndentationTests` |
 | `.editorconfig`: patterns, sections, nearer files | `EditorConfigTests` |
 | Text zoom | `TextZoomScaleTests` |
@@ -280,7 +280,7 @@ The window must not be covered. The test is also part of `-KiriBehaviorTest`. It
 
 Set `KIRI_TEST_PYTHON_SERVER` to the absolute path of a trusted `ty`, `pyright-langserver` or `basedpyright-langserver` executable. Launch the test build with a temporary text file, `-KiriPythonTest YES -ApplePersistenceIgnoreState YES`.
 
-The test opens a temporary Python file in the editor and starts the server explicitly. It checks UTF-16 positions, completion support and underlines before and after an unsaved edit. It sends Control-clicks through the window to find a definition in the edited file and another in an imported file. It checks that the original file and server preference stay unchanged and that closing the file stops the server.
+The test opens a temporary Python file in the editor and starts the server explicitly. It checks UTF-16 positions, completion support and underlines before and after an unsaved edit. It sends Control-clicks through the window to find a local definition, then follows imports from `test file.py` to `helper.py` to `kiri_values/__init__.py`. It closes the first tab before the second jump, edits the middle file and checks for fresh diagnostics. All three tabs must use the same server. Closing the last tab ends the session. The test restarts the server through a symbolic link, verifies that only existing tabs in the same project join and stops the server from a sibling tab. The original file and server preference must stay unchanged.
 
 ### `-KiriIndentTest`
 

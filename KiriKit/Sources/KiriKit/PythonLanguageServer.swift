@@ -1,6 +1,6 @@
 import Foundation
 
-/// One local Python file and one server on standard input and output.
+/// One Python server for the open files of a workspace.
 /// The queue owns all protocol state. ProcessChannel writes on its own queue.
 public final class PythonLanguageServer: @unchecked Sendable {
     public struct Diagnostic: Sendable, Equatable {
@@ -33,21 +33,48 @@ public final class PythonLanguageServer: @unchecked Sendable {
     private enum State { case starting, running, stopping, ended }
     private let queue = DispatchQueue(label: "se.hellsoft.kiri.python", qos: .userInitiated)
     private let channel: any ByteChannel
-    private let file: URL
+    private let root: URL
+    private var folders: [[String: String]] { [["name": root.lastPathComponent, "uri": root.absoluteString]] }
     private var framing = LSPFraming()
     private var state = State.starting
-    private var report: (@Sendable (Event) -> Void)?
-    private var text = ""
-    private var version = 1
+    private var failure: String?
     private var incremental = false
-    private var end: JSON = [:]
+    private var completion = false
     private var saveIncludesText: Bool?
-    private var folders: [[String: String]] = []
     private enum Lookup: String { case completion, definition }
-    private var lookup: (id: Int, kind: Lookup)?
 
-    public init(file: URL, channel: any ByteChannel) {
-        self.file = file.standardizedFileURL
+    /// The editor starts numbering requests and versions again for every tab.
+    /// The server sees unique request IDs and increasing versions for each URI.
+    private final class Document {
+        let file: URL
+        let report: @Sendable (Event) -> Void
+        let versionOffset: Int
+        var text: String
+        var version = 1
+        var serverVersion: Int { versionOffset + version }
+        var end: JSON = [:]
+        var lookup: (serverID: Int, editorID: Int, kind: Lookup)?
+
+        init(file: URL, text: String, versionOffset: Int, report: @escaping @Sendable (Event) -> Void) {
+            self.file = file
+            self.text = text
+            self.versionOffset = versionOffset
+            self.report = report
+        }
+
+        func updateEnd() {
+            let lines = LineIndex(text)
+            let last = lines.lineCount - 1
+            end = ["line": last, "character": lines.range(ofLine: last).count]
+        }
+    }
+
+    private var documents: [String: Document] = [:]
+    private var closedVersions: [String: Int] = [:]
+    private var requestID = 2 // IDs 1 and 2 belong to initialize and shutdown.
+
+    public init(root: URL, channel: any ByteChannel) {
+        self.root = root
         self.channel = channel
     }
 
@@ -69,13 +96,24 @@ public final class PythonLanguageServer: @unchecked Sendable {
         }
     }
 
-    public func start(text: String, root: URL, report: @escaping @Sendable (Event) -> Void) {
+    public func open(file: URL, text: String, report: @escaping @Sendable (Event) -> Void) {
         queue.async { [self] in
-            self.report = report
-            self.text = text
+            guard state == .starting || state == .running else {
+                report(.failed(failure ?? "The server has stopped."))
+                return
+            }
+            let file = file.standardizedFileURL
+            guard documents[file.path] == nil else {
+                report(.failed("The server already has this file open."))
+                return
+            }
+            let document = Document(file: file, text: text, versionOffset: closedVersions.removeValue(forKey: file.path) ?? 0,
+                                    report: report)
+            documents[file.path] = document
+            if state == .running { didOpen(document); return }
+            guard documents.count == 1 else { return }
             channel.start { [self] event in queue.async { self.receive(event) } }
             // ty uses the process's working directory if only rootUri is set.
-            folders = [["name": root.lastPathComponent, "uri": root.absoluteString]]
             let capabilities: JSON = [
                 "workspace": ["workspaceFolders": true],
                 "textDocument": ["completion": [:], "definition": ["linkSupport": true],
@@ -92,69 +130,68 @@ public final class PythonLanguageServer: @unchecked Sendable {
         }
     }
 
-    public func change(text: String, version: Int) {
+    public func change(file: URL, text: String, version: Int) {
         queue.async { [self] in
-            guard version > self.version else { return }
-            self.text = text
-            self.version = version
-            lookup = nil
+            guard let doc = documents[file.standardizedFileURL.path], version > doc.version else { return }
+            doc.text = text
+            doc.version = version
+            doc.lookup = nil
             guard state == .running else { return }
             var change: JSON = ["text": text]
             if incremental {
                 // A single replacement, expressed in the previous snapshot's coordinates.
-                change["range"] = ["start": ["line": 0, "character": 0], "end": end]
-                updateEnd()
+                change["range"] = ["start": ["line": 0, "character": 0], "end": doc.end]
+                doc.updateEnd()
             }
-            notify("textDocument/didChange", ["textDocument": ["uri": file.absoluteString, "version": version] as JSON,
-                                              "contentChanges": [change]])
+            let identifier: JSON = ["uri": doc.file.absoluteString, "version": doc.serverVersion]
+            notify("textDocument/didChange", ["textDocument": identifier, "contentChanges": [change]])
         }
     }
 
-    private func updateEnd() {
-        let lines = LineIndex(text)
-        let last = lines.lineCount - 1
-        end = ["line": last, "character": lines.range(ofLine: last).count]
-    }
-
-    public func save() {
+    public func save(file: URL) {
         queue.async { [self] in
-            guard state == .running, let saveIncludesText else { return }
-            var params: JSON = ["textDocument": ["uri": file.absoluteString]]
-            if saveIncludesText { params["text"] = text }
+            guard state == .running, let saveIncludesText, let doc = documents[file.standardizedFileURL.path] else { return }
+            var params: JSON = ["textDocument": ["uri": doc.file.absoluteString]]
+            if saveIncludesText { params["text"] = doc.text }
             notify("textDocument/didSave", params)
         }
     }
 
-    public func complete(id: Int, line: Int, character: Int) {
-        request(.completion, id: id, line: line, character: character)
+    public func complete(file: URL, id: Int, line: Int, character: Int) {
+        request(.completion, file: file, id: id, line: line, character: character)
     }
 
-    public func definition(id: Int, line: Int, character: Int) {
-        request(.definition, id: id, line: line, character: character)
+    public func definition(file: URL, id: Int, line: Int, character: Int) {
+        request(.definition, file: file, id: id, line: line, character: character)
     }
 
-    /// Only the last lookup in the current text can move the caret.
-    /// Request IDs 1 and 2 belong to initialize and shutdown.
-    private func request(_ kind: Lookup, id: Int, line: Int, character: Int) {
+    /// Only the last lookup in the current text can move a tab's caret.
+    private func request(_ kind: Lookup, file: URL, id: Int, line: Int, character: Int) {
         queue.async { [self] in
-            guard state == .running else { return }
-            lookup = (id, kind)
-            send(["id": id, "method": "textDocument/\(kind.rawValue)", "params": [
-                "textDocument": ["uri": file.absoluteString],
+            guard state == .running, let doc = documents[file.standardizedFileURL.path] else { return }
+            requestID += 1
+            doc.lookup = (requestID, id, kind)
+            send(["id": requestID, "method": "textDocument/\(kind.rawValue)", "params": [
+                "textDocument": ["uri": doc.file.absoluteString],
                 "position": ["line": line, "character": character]
             ] as JSON])
         }
     }
 
-    public func stop() {
+    public func close(file: URL) {
         queue.async { [self] in
-            report = nil
+            guard let doc = documents.removeValue(forKey: file.standardizedFileURL.path) else { return }
+            if state == .running {
+                closedVersions[doc.file.path] = doc.serverVersion
+                notify("textDocument/didClose", ["textDocument": ["uri": doc.file.absoluteString]])
+            }
+            guard documents.isEmpty else { return }
             guard state == .running else {
-                if state == .starting { state = .ended; channel.close() }
+                state = .ended
+                channel.close()
                 return
             }
             state = .stopping
-            notify("textDocument/didClose", ["textDocument": ["uri": file.absoluteString]])
             send(["id": 2, "method": "shutdown"])
             queue.asyncAfter(deadline: .now() + 2) { [channel] in channel.close() }
         }
@@ -173,8 +210,9 @@ public final class PythonLanguageServer: @unchecked Sendable {
 
     private func fail(_ message: String) {
         state = .ended
-        report?(.failed(message))
-        report = nil
+        failure = message
+        for doc in documents.values { doc.report(.failed(message)) }
+        documents.removeAll()
         channel.close()
     }
 
@@ -212,16 +250,17 @@ public final class PythonLanguageServer: @unchecked Sendable {
                 fail((message["error"] as? JSON)?["message"] as? String ?? "Could not initialize the server.")
                 return
             }
-            open(capabilities)
+            initialized(capabilities)
         } else if id == 2, state == .stopping {
             state = .ended
             send(["method": "exit"])
             channel.closeInput()
-        } else if let lookup, id == lookup.id, state == .running {
-            self.lookup = nil
+        } else if state == .running, let doc = documents.values.first(where: { $0.lookup?.serverID == id }),
+                  let lookup = doc.lookup {
+            doc.lookup = nil
             if lookup.kind == .definition {
                 let targets = result.map { [$0] } ?? message["result"] as? [JSON] ?? []
-                report?(.definition(id: id, targets.lazy.compactMap(Self.location).first))
+                doc.report(.definition(id: lookup.editorID, targets.lazy.compactMap(Self.location).first))
                 return
             }
             let items = result?["items"] as? [JSON] ?? message["result"] as? [JSON] ?? []
@@ -231,11 +270,11 @@ public final class PythonLanguageServer: @unchecked Sendable {
                       word.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
                 return word
             }
-            report?(.completions(id: id, words))
+            doc.report(.completions(id: lookup.editorID, words))
         }
     }
 
-    private func open(_ capabilities: JSON) {
+    private func initialized(_ capabilities: JSON) {
         let sync = capabilities["textDocumentSync"]
         let options = sync as? JSON
         let kind = options?["change"] as? Int ?? sync as? Int
@@ -244,16 +283,22 @@ public final class PythonLanguageServer: @unchecked Sendable {
             return
         }
         incremental = kind == 2
-        if incremental { updateEnd() }
+        completion = capabilities["completionProvider"] is JSON
         if let save = options?["save"] as? JSON { saveIncludesText = save["includeText"] as? Bool ?? false }
         if options?["save"] as? Bool == true { saveIncludesText = false }
         state = .running
         notify("initialized", [:])
         // Basedpyright waits for client settings when workspace folders are enabled.
         notify("workspace/didChangeConfiguration", ["settings": [:] as JSON])
-        notify("textDocument/didOpen", ["textDocument": ["uri": file.absoluteString, "languageId": "python",
-                                                         "version": version, "text": text] as JSON])
-        report?(.ready(completion: capabilities["completionProvider"] is JSON))
+        for doc in documents.values { didOpen(doc) }
+    }
+
+    private func didOpen(_ doc: Document) {
+        if incremental { doc.updateEnd() }
+        let item: JSON = ["uri": doc.file.absoluteString, "languageId": "python",
+                          "version": doc.serverVersion, "text": doc.text]
+        notify("textDocument/didOpen", ["textDocument": item])
+        if state == .running { doc.report(.ready(completion: completion)) }
     }
 
     private static func localFile(_ value: Any?) -> URL? {
@@ -279,8 +324,8 @@ public final class PythonLanguageServer: @unchecked Sendable {
     }
 
     private func diagnostics(_ params: JSON) {
-        guard Self.localFile(params["uri"])?.path == file.path,
-              (params["version"] as? Int ?? version) == version,
+        guard let file = Self.localFile(params["uri"]), let doc = documents[file.path],
+              (params["version"] as? Int ?? doc.serverVersion) == doc.serverVersion,
               let diagnostics = params["diagnostics"] as? [JSON] else { return }
         let items = diagnostics.compactMap { item -> Diagnostic? in
             guard let range = item["range"] as? JSON, let start = Self.position(range["start"]),
@@ -290,6 +335,6 @@ public final class PythonLanguageServer: @unchecked Sendable {
             return Diagnostic(line: start.line, column: start.column, endLine: end.line, endColumn: end.column,
                               message: message, severity: severity)
         }
-        report?(.diagnostics(version: version, items))
+        doc.report(.diagnostics(version: doc.version, items))
     }
 }

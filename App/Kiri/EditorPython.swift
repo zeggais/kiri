@@ -2,12 +2,91 @@ import AppKit
 import KiriKit
 import SwiftUI
 
-/// The user starts a server for one file. Another file taking its tab
-/// never inherits that permission.
+/// A server starts only on request. Open tabs under the same root share
+/// its view of unsaved changes, even when they are in different windows.
+private final class PythonProject {
+    private static var active: [String: PythonProject] = [:]
+    let root: URL
+    let server: PythonLanguageServer
+    private var members: [String: EditorPython] = [:]
+
+    private init(root: URL, executable: URL) {
+        self.root = root
+        server = PythonLanguageServer(root: root, channel: PythonLanguageServer.process(executable))
+    }
+
+    private static func root(for file: URL, in window: NSWindow?) -> URL {
+        if let window, let folder = FolderSessions.session(for: window)?.root.url, folder.isFileURL {
+            let root = folder.resolvingSymlinksInPath()
+            if file.pathComponents.starts(with: root.pathComponents) { return root }
+        }
+        let parent = file.deletingLastPathComponent()
+        var folder = parent
+        let markers = ["pyproject.toml", "ty.toml", "pyrightconfig.json", ".git"]
+        while folder.path != "/" {
+            // A loose file can import a package in a subdirectory even
+            // when neither directory has a project marker.
+            if let project = active[folder.path] { return project.root }
+            if markers.contains(where: { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }) {
+                return folder
+            }
+            folder.deleteLastPathComponent()
+        }
+        return parent
+    }
+
+    static func connect(_ editor: EditorController, start executable: URL? = nil) {
+        guard executable != nil || !active.isEmpty,
+              editor.model.python == nil || editor.model.python?.problem != nil,
+              editor.model.language == .python, let doc = editor.document, doc.holdsText, doc.remote == nil,
+              let url = doc.fileURL, url.isFileURL else { return }
+        let file = url.resolvingSymlinksInPath()
+        if executable == nil, !active.values.contains(where: { file.pathComponents.starts(with: $0.root.pathComponents) }) {
+            return
+        }
+        let root = root(for: file, in: editor.tab?.window)
+        let project: PythonProject
+        if let existing = active[root.path] {
+            project = existing
+        } else if let executable {
+            project = PythonProject(root: root, executable: executable)
+            active[root.path] = project
+        } else {
+            return
+        }
+        guard project.members[file.path] == nil else { return }
+        let member = EditorPython(editor: editor, documentURL: url, file: file, project: project)
+        project.members[file.path] = member
+        editor.model.python = member
+        member.open()
+    }
+
+    func detach(_ member: EditorPython) {
+        let key = member.file.path
+        guard members[key] === member else { return }
+        members.removeValue(forKey: key)
+        server.close(file: member.file)
+        if members.isEmpty { Self.active.removeValue(forKey: root.path) }
+    }
+
+    func stop() {
+        for member in members.values { member.disconnect() }
+    }
+
+    func flush() {
+        for member in members.values { member.flush() }
+    }
+}
+
+/// One tab's text version, outstanding lookup and diagnostics.
 @Observable final class EditorPython {
     private weak var editor: EditorController?
-    private let file: URL
-    private let server: PythonLanguageServer
+    fileprivate weak var project: PythonProject?
+    // Keep the original URL for detecting renames. The server needs the
+    // resolved path for both the workspace and every document in it.
+    private let documentURL: URL
+    fileprivate let file: URL
+    let server: PythonLanguageServer
     private var version = 1
     private var pending: Task<Void, Never>?
     private var request = 2
@@ -30,22 +109,29 @@ import SwiftUI
         return "LSP \(issues.count)"
     }
 
-    init(editor: EditorController, file: URL, channel: any ByteChannel) {
+    fileprivate init(editor: EditorController, documentURL: URL, file: URL, project: PythonProject) {
         self.editor = editor
+        self.documentURL = documentURL
         self.file = file
-        server = PythonLanguageServer(file: file, channel: channel)
+        self.project = project
+        server = project.server
+    }
+
+    fileprivate func open() {
         guard let text = snapshot() else { return }
-        let folder = editor.tab?.window?.tabs.folder?.root.url
-        let root = folder.flatMap {
-            $0.isFileURL && file.pathComponents.starts(with: $0.pathComponents) ? $0 : nil
-        } ?? file.deletingLastPathComponent()
-        server.start(text: text, root: root) { [weak self] event in
+        server.open(file: file, text: text) { [weak self] event in
             DispatchQueue.main.async { self?.receive(event) }
         }
     }
 
+    fileprivate func disconnect() {
+        editor?.model.python = nil
+    }
+
+    func stopProject() { project?.stop() }
+
     private func snapshot() -> String? {
-        guard let editor, editor.document?.fileURL == file, editor.document?.holdsText == true,
+        guard let editor, editor.document?.fileURL == documentURL, editor.document?.holdsText == true,
               let storage = editor.textView?.textStorage else { return nil }
         // Even a control character can occupy six bytes in the JSON string.
         guard storage.length <= 1 << 20 else {
@@ -59,7 +145,8 @@ import SwiftUI
     func stop() {
         pending?.cancel()
         pending = nil
-        server.stop()
+        project?.detach(self)
+        project = nil
         ready = false
         canComplete = false
         issues = []
@@ -79,20 +166,20 @@ import SwiftUI
         }
     }
 
-    private func flush() {
+    fileprivate func flush() {
         guard pending != nil else { return }
         pending?.cancel()
         pending = nil
-        if let text = snapshot() { server.change(text: text, version: version) }
+        if let text = snapshot() { server.change(file: file, text: text, version: version) }
     }
 
     func saved() {
         flush()
-        if editor?.document?.fileURL == file { server.save() }
+        if editor?.document?.fileURL == documentURL { server.save(file: file) }
     }
 
     func complete() {
-        flush()
+        project?.flush()
         guard canComplete, let editor, let view = editor.textView, !view.carets.isOn,
               !view.hasMarkedText(), view.selectedRange().length == 0 else { return }
         let position = view.selectedRange().location
@@ -100,25 +187,25 @@ import SwiftUI
         let line = index.line(at: position)
         caret = position
         request += 1
-        server.complete(id: request, line: line, character: position - index.starts[line])
+        server.complete(file: file, id: request, line: line, character: position - index.starts[line])
     }
 
     func definition(at position: Int) {
-        flush()
+        project?.flush()
         guard ready, let editor, let view = editor.textView, !view.hasMarkedText() else { return }
         let index = editor.currentLineIndex
         guard (0..<index.length).contains(position) else { return }
         let line = index.line(at: position)
         request += 1
         caret = view.selectedRange().location
-        server.definition(id: request, line: line, character: position - index.starts[line])
+        server.definition(file: file, id: request, line: line, character: position - index.starts[line])
     }
 
     private func showDefinition(_ target: PythonLanguageServer.Location?, in editor: EditorController) {
         guard let view = editor.textView, let window = view.window, window.firstResponder === view,
               view.selectedRange().location == caret, NSApp.keyWindow == nil || window.isKeyWindow else { return }
         guard let target else { NSSound.beep(); return }
-        if target.file.standardizedFileURL.path == file.standardizedFileURL.path {
+        if target.file.resolvingSymlinksInPath().path == file.path {
             editor.goTo(line: target.line, column: target.column)
             return
         }
@@ -135,7 +222,7 @@ import SwiftUI
     }
 
     private func receive(_ event: PythonLanguageServer.Event) {
-        guard let editor, editor.document?.fileURL == file, editor.model.python === self else { return }
+        guard let editor, editor.document?.fileURL == documentURL, editor.model.python === self else { return }
         switch event {
         case .ready(let completion):
             ready = true
@@ -159,15 +246,35 @@ import SwiftUI
 
 extension EditorController {
     func startPython(_ executable: URL) {
-        guard model.language == .python, !model.palette.isOpen, let document, document.holdsText, document.remote == nil,
-              let file = document.fileURL, file.isFileURL else { return }
-        model.python = EditorPython(editor: self, file: file, channel: PythonLanguageServer.process(executable))
+        guard !model.palette.isOpen else { return }
+        PythonProject.connect(self, start: executable)
+        guard let session = model.python, session.problem == nil else { return }
+        for window in DocumentWindow.all {
+            for tab in window.tabs.list { tab.controller.joinPythonProject() }
+        }
+    }
+
+    func joinPythonProject() {
+        guard !model.palette.isOpen || document?.detectedLanguage == .python else { return }
+        PythonProject.connect(self)
+    }
+
+    /// On a rename or preview replacement the old document may be the
+    /// last one keeping this server alive. Open the new one before didClose.
+    func replacePythonDocument(_ replace: () -> Void) {
+        let old = model.python
+        let project = old?.project
+        old?.project = nil
+        model.python = nil
+        replace()
+        joinPythonProject()
+        if let old { project?.detach(old) }
     }
 
     func choosePythonServer() {
         guard let window = textView?.window, let document, let file = document.fileURL else { return }
         let panel = NSOpenPanel()
-        panel.message = "Choose a trusted Python language server. It will receive this file's path and unsaved text."
+        panel.message = "Choose a trusted server. It will receive paths and unsaved text for open Python files in this project."
         panel.prompt = "Start"
         panel.resolvesAliases = false
         panel.beginSheetModal(for: window) { [weak self] response in
@@ -203,7 +310,7 @@ extension EditorStatusBar {
                     }
                     Divider()
                 }
-                Button("Stop Server") { model.python = nil }
+                Button("Stop Project Server") { session.stopProject() }
             } else {
                 if let ty = EditorPython.installedTy {
                     Button("Start ty") { model.controller?.startPython(ty) }
@@ -216,6 +323,6 @@ extension EditorStatusBar {
                 Button("Choose Server…") { model.controller?.choosePythonServer() }
             }
         }
-        .help("Python completions and diagnostics for this file")
+        .help("Python language server for this project")
     }
 }

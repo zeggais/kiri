@@ -212,19 +212,21 @@ A level has at most 8 spaces. A new selection does not change the text that is t
 
 ## Python language servers
 
-Install a Python language server separately. Choose a server you trust. It runs with your permissions and can read project files. Kiri sends it the folder, the file path and the text, including unsaved edits.
+Install a Python language server separately. Choose a server you trust. It runs with your permissions and can read project files. Kiri sends it the project folder and the paths and unsaved text of open Python files in that project.
 
 - **ty**. Run `uv tool install ty@latest`. Open a local Python file and select **LSP ▸ Start ty** in the status bar. Kiri looks in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, in that order. For another installation, use **Choose Server…** and select the `ty` executable. Kiri runs `ty server` directly.
 - **Pyright and Basedpyright**. Use **LSP ▸ Choose Server…**. Press ⇧⌘G to enter the full path of `pyright-langserver` or `basedpyright-langserver`. Click **Start**. Kiri supplies `--stdio`.
 - **Other servers**. Choose an executable that uses standard input and output without arguments, such as `pylsp`. Kiri uses UTF-16 positions and diagnostics that the server sends automatically.
 
+Start the server once per project. Kiri uses the folder open in the sidebar if it contains the file. Otherwise Kiri looks up the directory tree for an active project, `pyproject.toml`, `ty.toml`, `pyrightconfig.json` or `.git`. If it finds none, it uses the file’s folder. Python files already open in that project and those you open later share the server.
+
 Kiri underlines errors with a solid line and other diagnostics with a dashed line. Open **LSP** to read the messages. Select one to go to its line and column. The count includes all diagnostics. The menu shows the first 100.
 
-**Control-click a name** to go to its definition. Kiri opens the first local definition the server returns. A right-click still opens the context menu. Control-Shift-click still adds or removes a caret.
+**Control-click a name** to go to its definition. Kiri opens the first local definition the server returns. In the same project, you can Control-click another name in the new tab straight away. A right-click still opens the context menu. Control-Shift-click still adds or removes a caret.
 
 To complete a name, type its first letters and select **LSP ▸ Complete Word**. This option requires a server that offers completions. Kiri uses plain names and leaves imports and other files alone.
 
-**Stop Server** ends the session. Closing the file, changing its path or selecting another language also stops the server. Kiri remembers the executable. Start it separately for each file. If you see **LSP !**, open the menu for the error and choose a server again.
+**LSP ▸ Stop Project Server** disconnects all files in the project. Closing one tab leaves the other tabs connected. Kiri stops the server when the last Python file disconnects and remembers the executable. If you see **LSP !**, open the menu for the error and choose a server again.
 
 Python LSP works on saved local files up to 1,048,576 UTF-16 units. Syntax highlighting works independently.
 

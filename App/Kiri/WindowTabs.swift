@@ -104,6 +104,7 @@ import SwiftUI
             showsTextPreview = false
         }
         updateViewer()
+        controller.joinPythonProject()
         controller.blame?.documentChanged(document)
         controller.gitChanges?.documentChanged(document)
         window?.slot(for: self)?.show(self)
@@ -158,7 +159,7 @@ import SwiftUI
         // its own does. (Another Markdown or CSV file stays in the preview.)
         if showsTextPreview, !previewFits(new) { setTextPreview(false) }
         document = new
-        controller.show(new)
+        controller.replacePythonDocument { controller.show(new) }
         updateViewer()
         // One viewer after another is no change that SwiftUI sees in
         // `EditorView`, so the slot is told.
@@ -196,11 +197,12 @@ import SwiftUI
         controller.gitChanges?.documentChanged(document)
         controller.readEditorConfig()
         if languageFor != document.place {
-            model.python = nil
-            languageFor = document.place
-            let language = document.detectedLanguage
-            if model.language != language { model.language = language }
-            controller.setLanguage(language)
+            controller.replacePythonDocument {
+                languageFor = document.place
+                let language = document.detectedLanguage
+                if model.language != language { model.language = language }
+                controller.setLanguage(language)
+            }
         }
         window?.tabs.setNeedsRefresh()
     }
@@ -470,6 +472,7 @@ import SwiftUI
             position = list.count
         }
         list.insert(tab, at: position)
+        tab.controller.joinPythonProject()
         if select || list.count == 1 { self.select(tab) } else { refresh() }
         window?.invalidateRestorableState()
     }

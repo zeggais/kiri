@@ -409,9 +409,11 @@ sequenceDiagram
 
 ### Python language servers
 
-The status bar starts one `EditorPython` session per local Python document on request. The workspace root is the open folder if it contains the file. Otherwise it is the parent folder. `PythonLanguageServer` runs the executable through `ProcessChannel`. It passes the root in both `rootUri` and `workspaceFolders`. It sends empty client settings after initialization so Basedpyright starts analysis. It negotiates full or incremental synchronization. For incremental servers a change replaces the entire previous range.
+The status bar starts one `PythonProject` per local workspace on request. The root is the open sidebar folder if it contains the file. Otherwise Kiri walks up to an active root or the first directory containing `pyproject.toml`, `ty.toml`, `pyrightconfig.json` or `.git`, falling back to the file’s directory. Existing and newly opened Python tabs under that root share one server. Each `EditorPython` owns its tab’s diagnostics, text version and pending lookup.
 
-The editor sends a snapshot after a typing pause and flushes pending edits before a save notification or completion request. It discards diagnostics for another file or an older version. Unversioned diagnostics refer to the latest snapshot sent. `KiriTextView` offers plain completion names through AppKit if the caret and text still match. Control-click requests `textDocument/definition` at the clicked UTF-16 position. The editor ignores superseded requests. It uses Go to Line in the current document or `SidebarOpen` for another local file. A path change, a replacement document or a change away from Python ends the session.
+`PythonLanguageServer` assigns request IDs across tabs and maps each reply back to the requesting document and its local ID. Versions for a URI keep increasing if the tab closes and reopens. `PythonLanguageServer` runs the executable through `ProcessChannel`. It passes the root in both `rootUri` and `workspaceFolders`. It sends empty client settings after initialization so Basedpyright starts analysis. It negotiates full or incremental synchronization. For incremental servers a change replaces the entire previous range.
+
+The editor sends a snapshot after a typing pause and flushes pending edits before a save notification. Completion and definition requests first flush pending edits in every tab of the project. It discards diagnostics for another file or an older version. Unversioned diagnostics refer to the latest snapshot sent. `KiriTextView` offers plain completion names through AppKit if the caret and text still match. Control-click requests `textDocument/definition` at the clicked UTF-16 position. The editor ignores superseded requests. It uses Go to Line in the current document or `SidebarOpen` for another local file. Closing a tab or changing its file or language detaches that document. The last document to disconnect shuts the server down. Stop Project Server disconnects all members.
 
 ### Find
 
@@ -748,7 +750,7 @@ The app targets use Swift 6 with the main actor as the default isolation. Code t
 |---|---|---|
 | Typing, layout, drawing, reading and writing documents | Main thread | – |
 | Tree-sitter parsing | Queue `se.hellsoft.kiri.syntax`, one for each editor | A snapshot with a version. An old version is not used |
-| Python language server | Serial queue `se.hellsoft.kiri.python` and subprocess pipes | The main thread checks the session and version |
+| Python language server | Serial queue `se.hellsoft.kiri.python` and subprocess pipes | The main thread checks the tab, document and version |
 | Find in long texts | Queue `se.hellsoft.kiri.find` | Matches. A cancel token stops an old search |
 | Line count and search in large files | Queue `se.hellsoft.kiri.large-file` and all cores | Progress and results in steps |
 | Markdown, a calendar or a mail to HTML | Detached task | HTML for the web view |
@@ -810,7 +812,7 @@ Kiri opens files that the user did not write. Treat their content as untrusted.
 | Documents of Office and iWork | Quick Look draws them, and macOS decides what it loads. In tests it loaded no picture and no template from the network. A web link opens in the browser without a question. Links to files, to mail and to other apps did nothing. Kiri cannot check a link before it opens, because the public API has no call for it. An iWork file from before 2013 shows a PDF in another process: `DocumentShield` takes all clicks on it. Kiri does not get the password |
 | Mermaid diagrams | DOMPurify cleans the result. The page shows it as an image |
 | Git | No file-system monitor, no text conversion programs, no filters, no server, no signature programs and no prompts from the repository's configuration. See section 9 |
-| Python LSP | The user selects a trusted local executable and starts it per file. It receives the path and unsaved text. Kiri rejects server requests to edit the workspace. It never uses a project file to select a server |
+| Python LSP | The user selects a trusted local executable and starts it per project. It receives the paths and unsaved text of open Python files in the project. Kiri rejects server requests to edit the workspace. It never uses a project file to select a server |
 | Hosts | ssh of macOS checks the key of the host. Kiri shows the fingerprint of a new host and refuses a changed key. A host name cannot start with `-`, and `--` comes before it. Each path in a script is quoted. Agent, X11 and port forwarding are off. Kiri never writes to `~/.ssh/config` |
 | Text from a host | SFTP messages have a size limit. Kiri ignores text that the shell of the host prints first. Control characters are removed from messages |
 | Passwords for hosts and sudo | In memory until Kiri quits, or in the Keychain with Remember. Kiri keeps a password or a passphrase only when it is sure that ssh or sudo accepted it. ssh asks again for a wrong one, up to `NumberOfPasswordPrompts` (`ssh -G`). If there are jump hosts (`ProxyJump`), the smallest number counts. Thus Kiri does not keep the answer to the last try. It never keeps a one-time code. `kiri-askpass` reaches Kiri only through a socket in a private folder |
