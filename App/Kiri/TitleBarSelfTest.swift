@@ -2,13 +2,26 @@
 import AppKit
 import KiriKit
 
-/// `-KiriTitleBarTest YES` (and part of `-KiriBehaviorTest`): a
-/// double-click on the empty canvas of the top bar zooms, fills or
-/// minimizes the window, or does nothing, as System Settings says. The
-/// setting is given among this launch's arguments, so the person's own
-/// stays as it is.
+/// `-KiriTitleBarTest YES` and part of `-KiriBehaviorTest`. The setting
+/// for a double-click applies to this launch only.
 extension SelfTest {
+    /// A real full-screen transition would bring the test app to the front.
+    private static func checkFullScreenToolbar(_ window: NSWindow) {
+        let other = DocumentWindow.makeWindow()
+        defer { other.closeEmpty() }
+        let otherToolbar = other.toolbar
+        let center = NotificationCenter.default
+        report(window.toolbar?.isVisible == true, "the window starts with a visible toolbar")
+        center.post(name: NSWindow.didEnterFullScreenNotification, object: window)
+        report(window.toolbar == nil, "full screen removes the empty toolbar above the tabs")
+        report(other.toolbar === otherToolbar && otherToolbar?.isVisible == true, "the other window keeps its toolbar")
+        center.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        report(window.toolbar?.isVisible == true && window.toolbarStyle == .unified && window.titlebarAppearsTransparent,
+               "leaving full screen restores the tall transparent title bar")
+    }
+
     static func titleBarStage(_ window: NSWindow) async {
+        checkFullScreenToolbar(window)
         guard window.occlusionState.contains(.visible), let screen = window.screen else {
             print("SELFTEST SKIP a double-click on the top bar (the window is covered or the screen locked: SwiftUI isn't updating it)")
             fflush(stdout)

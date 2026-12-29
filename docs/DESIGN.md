@@ -149,7 +149,7 @@ Annotations on a PDF are in the file, on a page that is white in all themes. Thu
 
 - **Radii** (`Honey.Radius`): 20 panels, 16 cards, 12 controls, 8 small. Buttons, chips and tabs are pills.
 - **Window:** the title bar is hidden, and the traffic lights are on the `canvas`. The editor and the sidebar are floating panels with a 20 pt radius and a 10 pt inset. `honeyPanel()` gives them a warm shadow with two layers, or a 2 pt outline with Increase Contrast. The shape of the panel casts the shadow, not the views on it.
-- **Top row:** the glass tab strip and the buttons are on the canvas, above the editor panel. The empty canvas and the git branch work as the title bar: a drag moves the window, and a double-click follows the setting of macOS.
+- **Top row.** The glass tab strip and the buttons occupy a 52 pt row above the editor panel, also in full screen. Drag the empty canvas or the git branch to move the window. A double-click follows the macOS setting.
 - **Status bar:** a glass capsule that floats over the bottom of the editor panel.
 
 ### Tabs

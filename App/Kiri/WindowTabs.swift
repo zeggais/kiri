@@ -431,6 +431,16 @@ import SwiftUI
         on(.NSUndoManagerDidRedoChange)
         on(FolderSessions.didChange)
         on(PreviewTabs.didChange)
+        // In full screen AppKit can draw the empty toolbar over the SwiftUI
+        // tabs. Detach it only from this window once the transition succeeds.
+        tokens.append(center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) {
+            [weak window] _ in MainActor.assumeIsolated { window?.toolbar = nil }
+        })
+        tokens.append(center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) {
+            [weak window] _ in MainActor.assumeIsolated {
+                if let window { Self.useTallTitleBar(window) }
+            }
+        })
         // Not what keeps the strip current (the self-test runs without
         // it): a net under whatever changes a document's state by a path
         // none of the above sees.
@@ -690,10 +700,8 @@ import SwiftUI
         watches = kept + wanted.filter { new in !kept.contains { same($0, new) } }
     }
 
-    /// An empty unified toolbar makes the title bar 52 pt tall, and macOS
-    /// keeps the traffic lights centred in it, through resizing and full
-    /// screen. Kiri's top bar fills that band: 10 pt gap, the 32 pt row,
-    /// 10 pt gap (`EditorScreen.topBar`).
+    /// Outside full screen, an empty unified toolbar centres the traffic
+    /// lights in the 52 pt band occupied by Kiri's own top bar.
     static func useTallTitleBar(_ window: NSWindow) {
         guard window.toolbar == nil else { return }
         let toolbar = NSToolbar(identifier: "se.hellsoft.kiri.titlebar")

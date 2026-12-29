@@ -58,6 +58,7 @@ The keys in this file are the default keys. You can change them in Settings ▸ 
 ## Tabs and windows
 
 - Documents open as tabs in one window. The tabs are Kiri's own, not the window tabs of macOS. Thus a file that opens never makes a window, and window managers (AeroSpace, yabai, Rectangle) have nothing to move.
+- In full screen, the tabs, New Tab and Save stay visible above the editor.
 - The empty part of the top bar works as a title bar. Drag it to move the window. Double-click it to zoom the window, or to do what you selected in System Settings ▸ Desktop & Dock: Fill, Zoom, Minimize or Do Nothing.
 - Each tab keeps its own selection, scroll position and find bar.
 - Drag a tab out of the strip to give it its own window. Drag it onto the strip of another window to move it there. Window ▸ Move Tab to New Window and Window ▸ Merge All Windows do the same.

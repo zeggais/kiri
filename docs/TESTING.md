@@ -104,7 +104,7 @@ Kiri.app/Contents/MacOS/Kiri <file> -Kiri<Name>Test YES -ApplePersistenceIgnoreS
 | [`-KiriBlameTest`](#-kiriblametest) | Git blame |
 | [`-KiriChangesTest`](#-kirichangestest) | Git changes |
 | [`-KiriBranchTest`](#-kiribranchtest) | Git branch |
-| [`-KiriTitleBarTest`](#-kirititlebartest) | A double-click on the top bar |
+| [`-KiriTitleBarTest`](#-kirititlebartest) | The toolbar in full screen and a double-click on the top bar |
 | [`-KiriIndentTest`](#-kiriindenttest) | Tab, ⇧Tab and the indentation of a file |
 | [`-KiriMultiCaretTest`](#-kirimulticarettest) | Multi-line editing |
 | [`-KiriSplitTest`](#-kirisplittest) | Side by side |
@@ -267,7 +267,11 @@ The test makes its own repository in the temporary folder. It is also part of `-
 
 ### `-KiriTitleBarTest`
 
-The window must not be covered. The test is also part of `-KiriBehaviorTest`. It does not change the setting of macOS.
+The test is also part of `-KiriBehaviorTest`. It posts the full-screen notifications to keep the app in the background. It checks that only the target window loses its empty toolbar and that the toolbar returns on exit.
+
+To check the macOS transition by hand, open a folder and a file. Enter full screen. Click New Tab, then select the original tab. Check that Save is visible. Exit full screen and repeat these checks.
+
+The double-click checks need a visible window. They leave the macOS setting unchanged.
 
 - A double-click on the empty part of the top bar zooms the window, and another one brings the size back. With Fill, another one leaves the window filled, as macOS does.
 - With Do Nothing, the window stays as it is. With Minimize, it goes to the Dock.
